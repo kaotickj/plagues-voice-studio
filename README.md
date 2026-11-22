@@ -12,6 +12,12 @@
 Windows ZIP and Linux `.tar.gz` portable editions are also provided. Keep each extracted directory intact. Check the Linux package's `BUILD-INFO.json` and [Linux guide](LINUX.md) for its glibc baseline and system dependencies. Model weights and optional Qwen/Index/Kokoro runtimes are configured separately; the installers do not include them.
 The [separate DJ Writer 0.9.3 Vulkan update](https://github.com/kaotickj/plagues-voice-studio/releases/tag/dj-writer-v0.9.3) also provides installer and portable packages.
 
+**Captions plugin:** **Plugins → Captions** creates editable timed captions from
+a finished local audio or video recording and exports plain UTF-8 SRT for
+YouTube, Rumble and video editors. It reuses a local Whisper installation (see
+[Captions setup](plugins/captions/README.md)); no models are shipped with the
+plugin and it does not upload your recording.
+
 **Writer plugin:** source builds now include **Plugins → Promotional Writer** for
 generic ad copy, promotions, announcements and custom writing. It uses a separate
 local writing model and sends reviewed text to Narration Studio. The Goodneighbor

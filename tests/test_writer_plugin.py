@@ -1,4 +1,5 @@
 """Plugin discovery, neutral prompts, owned-runtime failures and Qt handoff."""
+import ast
 import io
 import json
 import os
@@ -30,7 +31,9 @@ def qt_app():
 def plugin(qt_app, tmp_path):
     host = QMainWindow()
     transfers = []
-    spec = discover_plugins([ROOT/'plugins'])[0][0]
+    specs, errors = discover_plugins([ROOT/'plugins'])
+    assert not errors
+    spec = next(spec for spec in specs if spec.plugin_id == 'promotional-writer')
     context = PluginContext(host, tmp_path, lambda: '', lambda text: transfers.append(text) or True)
     with patch('writer_core.settings.Path.home', return_value=tmp_path):
         panel = load_factory(spec)(context)
@@ -97,11 +100,12 @@ def test_menu_reuses_dialog_and_cancel_prevents_busy_close(qt_app, tmp_path):
     host.engine_lab = host.bethesda_tab = host.model_manager = SimpleNamespace(is_busy=False)
     host._accept_plugin_text = lambda text: True
     manager = PluginManager(host, [ROOT/'plugins'])
+    action = next(action for action in manager.menu.actions() if action.data() == 'promotional-writer')
     with patch('writer_core.settings.Path.home', return_value=tmp_path):
-        manager.menu.actions()[0].trigger()
+        action.trigger()
     dialog = manager.dialogs['promotional-writer']
     assert dialog.isVisible() and not dialog.panel.is_busy
-    manager.menu.actions()[0].trigger()
+    action.trigger()
     assert manager.dialogs['promotional-writer'] is dialog
     dialog.panel.thread = object()
     with patch.object(dialog.panel, 'cancel') as cancel:
@@ -109,7 +113,7 @@ def test_menu_reuses_dialog_and_cancel_prevents_busy_close(qt_app, tmp_path):
     dialog.panel.thread = None
     manager.close_all()
     assert not dialog.isVisible()
-    manager.menu.actions()[0].trigger()
+    action.trigger()
     assert dialog.isVisible()
     dialog.reject()
     assert not dialog.isVisible()
@@ -218,7 +222,10 @@ def test_success_returns_editable_unapproved_copy_and_host_block_prevents_start(
 
 def test_shipping_spec_excludes_dj_standalone():
     spec = (ROOT/'ChatterboxStudio.spec').read_text()
-    assert "for folder in ('promotional-writer', 'script-prep')" in spec
+    bundled, = (ast.literal_eval(node.iter) for node in ast.walk(ast.parse(spec))
+                if isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+                and node.target.id == 'folder' and isinstance(node.iter, ast.Tuple))
+    assert set(bundled) == {'promotional-writer', 'script-prep', 'captions'}
     assert "'writer_core.setup_dialog'" in spec
     assert "project / 'plugins' / 'dj-writer'" not in spec
 
