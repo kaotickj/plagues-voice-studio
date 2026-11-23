@@ -1,5 +1,6 @@
 """Voice Studio API-1 Captions plugin. Runs only explicitly chosen local files."""
 from __future__ import annotations
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -35,6 +36,13 @@ class Captions(QWidget):
         self.language=QComboBox()
         self.language.addItem('English','en');self.language.addItem('Auto-detect (multilingual model)','auto')
         self.fast_runtime=core.fast_runtime()
+        self.ctc_runtime=core.ctc_runtime()
+        self.explicit_sidecar=None
+        self.use_sidecar=QCheckBox('Use matching WAV JSON')
+        self.use_sidecar.setChecked(True)
+        self.pick_sidecar=QPushButton('Choose WAV JSON…')
+        self.pick_sidecar.clicked.connect(self.choose_sidecar)
+        rows.addRow(self.use_sidecar,self.pick_sidecar)
         self.fast=QCheckBox('Use installed Fast English (CPU)')
         self.fast.setChecked(self.fast_runtime is not None)
         self.fast.setEnabled(self.fast_runtime is not None)
@@ -45,10 +53,10 @@ class Captions(QWidget):
         if self.fast_runtime is not None:rows.addRow('',self.fast)
         group.addLayout(rows)
         self.script=QPlainTextEdit()
-        self.script.setAccessibleName('Optional exact-match script')
-        self.script.setPlaceholderText('Optional: paste the spoken script; wording is used only if every recognized word matches in order.')
+        self.script.setAccessibleName('Optional supplied spoken script')
+        self.script.setPlaceholderText('Optional: paste the exact spoken script in place of WAV JSON. Timings are measured against the recording.')
         self.script.setMaximumHeight(100)
-        script_label=QLabel('Optional matching script');script_label.setBuddy(self.script)
+        script_label=QLabel('Optional supplied script');script_label.setBuddy(self.script)
         group.addWidget(script_label);group.addWidget(self.script)
         buttons=QHBoxLayout()
         self.go=QPushButton('Generate captions');self.go.clicked.connect(self.start);buttons.addWidget(self.go)
@@ -90,7 +98,7 @@ class Captions(QWidget):
         self.review.setReadOnly(self.is_busy)
         self.export.setEnabled(not self.is_busy and self.duration is not None and bool(self.review.document().characterCount()>1))
         fast_available=self.fast_runtime is not None and self.language.currentData()=='en'
-        for widget in [*self.inputs[:2],self.script,self.language]:widget.setEnabled(not self.is_busy)
+        for widget in [*self.inputs[:2],self.script,self.language,self.use_sidecar,self.pick_sidecar]:widget.setEnabled(not self.is_busy)
         self.fast.setEnabled(not self.is_busy and fast_available)
         for widget in self.inputs[2:]:widget.setEnabled(not self.is_busy and not self.uses_fast())
 
@@ -99,7 +107,25 @@ class Captions(QWidget):
 
     def source_changed(self):
         self.duration=None
+        self.explicit_sidecar=None
+        self.script.clear()
         self.review.clear();self.refresh()
+
+    def choose_sidecar(self):
+        file,_=QFileDialog.getOpenFileName(self,'Choose matching WAV JSON',self.media.text(),'Voice Studio JSON (*.json)')
+        if file:
+            self.explicit_sidecar=Path(file)
+            self.use_sidecar.setChecked(True)
+            self.status.setText('WAV JSON selected. Its final WAV checksum will be verified.')
+
+    def set_recording(self,media,sidecar=None):
+        # Optional host handoff; never starts processing automatically.
+        if self.is_busy:return False
+        self.media.setText(str(media))
+        self.explicit_sidecar=Path(sidecar) if sidecar else None
+        self.use_sidecar.setChecked(True)
+        self.script.clear()
+        return True
 
     def run_process(self,program,args,budget):
         env=QProcessEnvironment.systemEnvironment()
@@ -117,24 +143,93 @@ class Captions(QWidget):
 
     def start(self):
         if self.is_busy:return
-        unavailable=self.context.can_generate()
-        if unavailable:
+        if self.context.can_generate():
             self.status.setText('Finish other Voice Studio operations before generating captions.');return
         try:
-            ffmpeg=shutil.which('ffmpeg')
-            self.job_fast=self.uses_fast()
-            media,self.whisper,self.weights=core.paths_ready(self.media.text().strip(),ffmpeg,self.engine.text().strip(),self.model.text().strip(),self.job_fast)
-            self.script_snapshot=self.script.toPlainText()
-            if len(self.script_snapshot)>core.MAX_TEXT:raise ValueError('The matching script is too long.')
+            self.ffmpeg=shutil.which('ffmpeg')
+            self.final_media=core.media_ready(self.media.text().strip(),self.ffmpeg)
+            self.final_id=core.file_identity(self.final_media)
+            self.script_snapshot=self.script.toPlainText().strip()
+            if len(self.script_snapshot)>core.MAX_TEXT:raise ValueError('The supplied script is too long.')
+            self.kind='typed' if self.script_snapshot else 'none'
+            self.origin='pasted script' if self.script_snapshot else ''
+            self.source_audio=None
+            self.final_guess=None
+            self.fallback_reason=''
             self.lang=self.language.currentData()
+            self.job_fast=self.uses_fast()
             self.work=tempfile.TemporaryDirectory(prefix='pvs-captions-')
-            root=Path(self.work.name)
-            self.audio=root/'staged.wav';self.prefix=root/'whisper'
-            # Keep an existing reviewed draft intact if re-generation fails.
-            self.cancelled=False;self.stage='decode';self.refresh()
-            self.status.setText('Decoding the first audio track…')
-            self.run_process(ffmpeg,core.ffmpeg_args(media,self.audio),180_000)
+            self.root=Path(self.work.name)
+            self.audio=self.root/'final.wav'
+            self.cancelled=False
+            sidecar=None
+            if not self.script_snapshot and self.use_sidecar.isChecked():
+                sidecar=self.explicit_sidecar or core.candidate_sidecar(self.final_media)
+            if sidecar is not None:
+                python=shutil.which('python3')
+                if not python:raise ValueError('A local Python executable is required to verify WAV JSON.')
+                self.stage='sidecar';self.refresh()
+                self.status.setText('Verifying the JSON belongs to this WAV…')
+                self.run_process(python,self.helper_args('sidecar','--media',self.final_media,
+                                 '--sidecar',sidecar.resolve(),'--output',self.root/'verified.json'),90_000)
+            else:
+                self.decode_final()
         except (OSError,ValueError) as exc:self.done(str(exc))
+
+    def helper_args(self,stage,*args):
+        helper=Path(__file__).resolve().with_name('captions_alignment.py')
+        return ['-I','-B',str(helper),stage,*map(str,args)]
+
+    def decode_final(self):
+        self.stage='decode';self.refresh()
+        self.status.setText('Decoding the final recording…')
+        self.run_process(self.ffmpeg,core.ffmpeg_args(self.final_media,self.audio),180_000)
+
+    def recognize(self,source=False):
+        self.stage='recognize_source' if source else 'recognize_final'
+        self.status.setText('Transcribing original capture on CPU for a draft…' if source else
+                            'Transcribing final recording on CPU for a draft…')
+        audio=self.root/'capture.wav' if source else self.audio
+        self.prefix=self.root/('source-asr' if source else 'final-asr')
+        if self.job_fast:
+            python,site,model=self.fast_runtime
+            worker=Path(__file__).resolve().with_name('captions_worker.py')
+            self.run_process(str(python),['-I','-B',str(worker),'--site',str(site),'--model',str(model),
+                             '--audio',str(audio),'--output',str(self.prefix.with_suffix('.json'))],3_600_000)
+        else:
+            _,exe,weights=core.paths_ready(self.final_media,self.ffmpeg,self.engine.text().strip(),self.model.text().strip())
+            self.run_process(str(exe),core.whisper_args(weights,audio,self.prefix,self.lang),3_600_000)
+
+    def align(self,text,kind,origin):
+        error=core.align_preflight(text,self.decoded_duration,self.lang)
+        if not self.ctc_runtime and not error:error='The local Broadcast Station forced aligner is not available.'
+        if error:
+            self.align_failed(kind,error)
+            return
+        self.align_kind,self.align_origin=kind,origin
+        self.align_output=self.root/(kind+'-ctc.json')
+        script=self.root/(kind+'-reference.txt')
+        with script.open('x',encoding='utf-8') as f:f.write(text)
+        python,site,src,model=self.ctc_runtime
+        self.stage='align'
+        self.status.setText('Aligning '+origin+' to the final WAV on CPU…')
+        self.run_process(str(python),self.helper_args('align','--audio',self.audio,'--script',script,
+                         '--site',site,'--src',src,'--model',model,'--output',self.align_output),180_000)
+
+    def align_failed(self,kind,message):
+        if kind=='typed':
+            self.done(message+' No supplied text was timed; existing review was kept.')
+        elif kind in ('capture','sidecar_draft'):
+            self.fallback_reason=message
+            self.recognize()
+        else:
+            self.publish(self.final_guess,'Editable draft from final-audio Whisper. Forced alignment was not used: '+message+(' '+self.fallback_reason if self.fallback_reason else ''))
+
+    def publish(self,cues,message):
+        formatted=core.srt_text(cues,self.decoded_duration)
+        self.duration=self.decoded_duration
+        self.review.setPlainText(formatted)
+        self.done(message+' Review wording and timing before publishing.')
 
     def error(self,error):
         if error==QProcess.ProcessError.FailedToStart and self.is_busy:
@@ -143,34 +238,74 @@ class Captions(QWidget):
     def finish(self,code,exit_status):
         if not self.is_busy:return
         if self.cancelled:self.done(self.cancelled);return
-        if code!=0 or exit_status!=QProcess.ExitStatus.NormalExit:
-            self.done('Audio could not be decoded.' if self.stage=='decode' else 'Local Whisper could not transcribe this recording. Check the selected model and executable.')
-            return
         try:
-            if self.stage=='decode':
-                self.decoded_duration=core.audio_duration(self.audio)
-                self.stage='recognize'
-                self.status.setText('Transcribing locally on CPU. You can cancel while it runs.')
-                if self.job_fast:
-                    python,site,model=self.fast_runtime
-                    worker=Path(__file__).resolve().with_name('captions_worker.py')
-                    self.run_process(str(python),['-I','-B',str(worker),'--site',str(site),'--model',str(model),
-                                     '--audio',str(self.audio),'--output',str(self.prefix.with_suffix('.json'))],3_600_000)
-                else:self.run_process(str(self.whisper),core.whisper_args(self.weights,self.audio,self.prefix,self.lang),3_600_000)
-                return
-            cues=core.decode_result(self.prefix.with_suffix('.json'),self.decoded_duration)
-            note='Whisper timing estimates. Review the wording and playback before you publish.'
-            if self.script_snapshot.strip():
-                matched=core.match_script(cues,self.script_snapshot)
-                if matched is None:
-                    note='The script did not match every recognized word. Kept the editable transcript and its Whisper timings; no script timings were invented.'
+            if code!=0 or exit_status!=QProcess.ExitStatus.NormalExit:
+                if self.stage=='align':
+                    self.align_failed(self.align_kind,'Local forced alignment failed.')
+                elif self.stage in ('decode_source','recognize_source'):
+                    self.fallback_reason='Original capture could not be transcribed.'
+                    self.recognize()
                 else:
-                    cues=matched
-                    note='Script words matched in order. Used script wording at the original Whisper cue times. Review before publishing.'
-            formatted=core.srt_text(cues,self.decoded_duration)
-            self.duration=self.decoded_duration;self.review.setPlainText(formatted)
-            self.done(note)
-        except (OSError,ValueError,EOFError) as exc:
+                    self.done({'decode':'Audio could not be decoded.','sidecar':'Could not verify the matching WAV JSON.'}.get(
+                                 self.stage,'Local Whisper could not transcribe this recording.'))
+                return
+            if self.stage=='sidecar':
+                meta=json.loads((self.root/'verified.json').read_text(encoding='utf-8'))
+                if meta.get('error'):raise ValueError(meta['error'])
+                if tuple(meta['identity'])!=self.final_id:
+                    raise ValueError('The final WAV changed after selection. Choose it again.')
+                self.script_snapshot=meta['text']
+                self.kind=meta['kind']
+                self.origin='verified WAV JSON script'
+                self.source_audio=meta['source']
+                self.transcript_origin='original microphone transcript from verified WAV JSON' if meta['transcript_origin']=='source_microphone' else 'verified WAV JSON machine transcript'
+                self.decode_final()
+                return
+            if self.stage=='decode':
+                if core.file_identity(self.final_media)!=self.final_id:
+                    raise ValueError('The final recording changed while it was being read. Choose it again.')
+                self.decoded_duration=core.audio_duration(self.audio)
+                if self.kind=='typed':
+                    self.align(self.script_snapshot,'typed',self.origin)
+                elif self.kind=='draft':
+                    self.align(self.script_snapshot,'sidecar_draft',self.transcript_origin)
+                elif self.source_audio:
+                    capture=Path(self.source_audio['path'])
+                    if core.file_identity(capture)!=tuple(self.source_audio['identity']):
+                        raise ValueError('The original audio capture changed after verification.')
+                    self.stage='decode_source'
+                    self.status.setText('Decoding verified original speech…')
+                    self.run_process(self.ffmpeg,core.ffmpeg_args(capture,self.root/'capture.wav'),180_000)
+                else:self.recognize()
+                return
+            if self.stage=='decode_source':
+                if core.file_identity(self.source_audio['path'])!=tuple(self.source_audio['identity']):
+                    raise ValueError('The original audio capture changed while being read.')
+                self.capture_duration=core.audio_duration(self.root/'capture.wav')
+                self.recognize(True)
+                return
+            if self.stage=='align':
+                report=json.loads(self.align_output.read_text(encoding='utf-8'))
+                if report.get('error'):
+                    self.align_failed(self.align_kind,report['error'])
+                    return
+                cues=core.decode_result(self.align_output,self.decoded_duration)
+                draft='' if self.align_kind=='typed' else 'Editable transcription draft. '
+                extra=(' '+self.fallback_reason) if self.fallback_reason else ''
+                self.publish(cues,draft+'Aligned '+self.align_origin+' to the final WAV with local forced alignment.'+extra)
+                return
+            is_source=self.stage=='recognize_source'
+            try:
+                cues=core.decode_result(self.prefix.with_suffix('.json'),self.capture_duration if is_source else self.decoded_duration)
+            except ValueError:
+                if not is_source:raise
+                self.fallback_reason='No usable speech was recognized in the original capture.'
+                self.recognize()
+                return
+            if not is_source:self.final_guess=cues
+            self.align(' '.join(c.text for c in cues),'capture' if is_source else 'recognition',
+                       'original-capture Whisper draft' if is_source else 'final-audio Whisper draft')
+        except (OSError,ValueError,EOFError,KeyError) as exc:
             self.done(str(exc) if isinstance(exc,ValueError) else 'Could not read the temporary audio or timing results. Nothing was exported.')
 
     def done(self,message):
