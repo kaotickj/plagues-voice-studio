@@ -7,3 +7,7 @@ Added mandatory incremental reporting instructions in AGENTS.md at commit 337978
 ## GPU policy clarification (2026-11-28)
 
 Owner-authorized GPU policy checkpoint (2026-11-28): AGENTS.md at 33d4dcdb37028d8d231488213ca581690b010002 adopts tested 98°C junction pause / 85°C resume, independent adaptive monitoring, sensor-specific emergency hard kill and uninterrupted shared GPU lease. The earlier 95°C policy is superseded for this scope. Preserve historical records. Reuse the tested dedicated process-group suspension/resumption mechanism and qualify each runtime path, cancellation, cleanup and lock release before guarded inference. Runtime implementation, engine-specific qualification and local deployment remain pending; no application code, inference, production deployment or benchmark publication changed.
+
+## Stability-first scope correction (2026-11-28)
+
+The owner suspended the proposed shared GPU controller integration for Voice Studio indefinitely to preserve the functioning application. The previous GPU integration milestone is closed as suspended, not pending implementation. No application code, inference path, installed runtime, native protection, deployment or release was changed by this decision. Existing working trees and branch histories must be preserved; no branch reconciliation is authorized by this policy task. Separately authorized isolated research may continue within its approved scope. Resume application integration only on explicit owner authorization. See the current stability-first policy in AGENTS.md.
