@@ -1,5 +1,10 @@
 # Application continuity handoff
 
+## Runtime reporting reconciliation (2026-11-29)
+
+Documentation-only onboarding checkpoint. Academic policy integration `a20f970c8fa078c56664c10b46cafe4a20667f72`. Local finalizer and scheduled recovery qualified. All new authorized experiments require runtime reporting. Voice Studio remains active R&D; its GPU policy is unchanged. No application code, deployment, release or scientific execution changed. Local onboarding and individual runner adoption remain pending verification.
+
+
 ## Reporting onboarding checkpoint (2026-11-27)
 
 Added mandatory incremental reporting instructions in AGENTS.md at commit 33797871c7ce57cb3e035fede77ca9dad3abd4c6. This is documentation-only maintenance. No application code, runtime, research results or deployment changed. Prior application state is not certified by this checkpoint. Consult existing project records before substantive work; maintain this handoff after each meaningful increment. Keep restricted research evidence in authorized private records. Academic policy integration remains separately coordinated; no publication or deployment authorization is implied.
