@@ -66,7 +66,7 @@ def ffmpeg_args(media, wav):
 def whisper_args(model,wav,prefix,lang):
     if lang not in ('en','auto'):
         raise ValueError('Choose English or Auto-detect.')
-    return ['-m',str(model),'-f',str(wav),'-of',str(prefix),'-oj','-ng','-l',lang,
+    return ['-m',str(model),'-f',str(wav),'-of',str(prefix),'-oj','-l',lang,
             '-t','4','-ml','82','-sow','-nf']
 
 
