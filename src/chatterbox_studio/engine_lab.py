@@ -93,7 +93,7 @@ class EngineLab(QWidget):
         headline = QLabel('VOICE ENGINES')
         headline.setObjectName('sectionTitle')
         outer.addWidget(headline)
-        note = QLabel('Qwen3-TTS, IndexTTS 2.5 and Kokoro use independent runtimes and shared model storage. '
+        note = QLabel('Qwen3-TTS, IndexTTS 2.5, Kokoro and experimental Bark use independent runtimes and shared model storage. '
                       'Python remains the default. Native Vulkan is an explicit Linux option for reviewed local runtimes; '
                       'Index native generation remains unavailable until placement verification is qualified.')
         note.setWordWrap(True)
@@ -124,12 +124,17 @@ class EngineLab(QWidget):
             self.kokoro_py.setPlaceholderText('.../PlaguedAI/runtimes/python/kokoro-onnx/bin/python')
         self.kokoro_models = QLineEdit(self.config['kokoro']['model_dir'])
         self.kokoro_models.setToolTip('Folder containing kokoro-v1.0.int8.onnx and voices-v1.0.bin; shared by all tools.')
+        self.bark_py = QLineEdit(self.config['bark']['python'])
+        self.bark_models = QLineEdit(self.config['bark']['model_dir'])
+        self.bark_models.setToolTip('Existing native Bark Large folder: text_2.pt, coarse_2.pt, fine_2.pt.')
         for title, field, directory in [
             ('Qwen3 Python', self.qwen_py, False),
             ('IndexTTS Python', self.index_py, False),
             ('IndexTTS repository', self.index_repo, True),
             ('Kokoro Python', self.kokoro_py, False),
             ('Kokoro model folder', self.kokoro_models, True),
+            ('Bark Python', self.bark_py, False),
+            ('Bark Large checkpoint folder', self.bark_models, True),
         ]:
             r = QHBoxLayout(); r.addWidget(field, 1)
             b = QPushButton('Browse...')
@@ -212,6 +217,13 @@ class EngineLab(QWidget):
         form.addRow('Compute', self.device)
         self.voice = QComboBox()
         form.addRow('Reference voice', self.voice)
+        self.bark_prompt = QLineEdit()
+        self.bark_prompt.setPlaceholderText('Existing authorized Bark .npz voice preset')
+        self.bark_prompt.setToolTip('Bark consumes encoded history prompts, not raw reference WAV files.')
+        self.bark_browse = QPushButton('Browse history prompt...')
+        self.bark_browse.clicked.connect(self._browse_bark_prompt)
+        form.addRow('Bark history prompt', self.bark_prompt)
+        form.addRow(self.bark_browse)
         self.preset_voice = QComboBox()
         self.preset_voice.setObjectName('kokoro_preset_voice')
         for identifier, (name, accent) in KOKORO_VOICES.items():
@@ -239,7 +251,7 @@ class EngineLab(QWidget):
         script = QGroupBox('3. Script and generation')
         slayout = QVBoxLayout(script)
         self.text = QPlainTextEdit()
-        self.text.setPlaceholderText('Enter the words to speak. Kokoro uses your selected preset voice; Qwen3 and IndexTTS clone a reference voice.')
+        self.text.setPlaceholderText('Enter the words to speak. Bark supports expressive cues such as [laughs], [sighs], [gasps] and ...; use a short line and an encoded history prompt.')
         self.text.setMinimumHeight(110)
         self.text.setMaximumHeight(195)
         slayout.addWidget(self.text)
@@ -325,10 +337,16 @@ class EngineLab(QWidget):
             path, _ = QFileDialog.getOpenFileName(self, 'Select isolated Python interpreter', '', filters)
         if path: field.setText(path)
 
+    def _browse_bark_prompt(self):
+        path, _ = QFileDialog.getOpenFileName(self, 'Select authorized Bark voice history', '', 'Bark history (*.npz)')
+        if path:
+            self.bark_prompt.setText(path)
+
     def save_runtimes(self):
         self.config['qwen3'].update(python=self.qwen_py.text().strip())
         self.config['index25'].update(python=self.index_py.text().strip(), repo=self.index_repo.text().strip())
         self.config['kokoro'].update(python=self.kokoro_py.text().strip(), model_dir=self.kokoro_models.text().strip())
+        self.config['bark'].update(python=self.bark_py.text().strip(), model_dir=self.bark_models.text().strip(), backend='python')
         self.config['native'].update({key: field.text().strip() for key, field in self.native_fields.items()})
         if self.engine.currentData() in ('qwen3', 'index25'):
             self.config[self.engine.currentData()]['backend'] = self.backend.currentData()
@@ -353,12 +371,12 @@ class EngineLab(QWidget):
         if not hasattr(self, 'device') or not hasattr(self, 'compare'):
             return
         eng = self.engine.currentData()
-        if eng == 'kokoro':
+        if eng in ('kokoro', 'bark'):
             self.backend.blockSignals(True)
             self.backend.setCurrentIndex(self.backend.findData('python'))
             self.backend.blockSignals(False)
         native = eng in ('qwen3', 'index25') and self.backend.currentData() == 'native_vulkan'
-        self.backend.setEnabled(eng != 'kokoro')
+        self.backend.setEnabled(eng in ('qwen3', 'index25'))
         same_engine = getattr(self, '_backend_engine', None) == eng
         was_native = getattr(self, '_native_active', False)
         if not hasattr(self, '_python_controls'):
@@ -405,7 +423,7 @@ class EngineLab(QWidget):
                                             'Python uses the separately configured runtime and selected compute device.'))
         if hasattr(self, 'generate'):
             self.generate.setEnabled(self.thread is None and not blocker)
-            self.compare.setEnabled(self.thread is None and eng != 'kokoro' and not blocker)
+            self.compare.setEnabled(self.thread is None and eng in ('qwen3', 'index25') and not blocker)
         self._backend_engine, self._native_active = eng, native
 
     def _native_request_settings(self, engine, model):
@@ -434,7 +452,9 @@ class EngineLab(QWidget):
             self.model.blockSignals(False)
             self.language.blockSignals(False)
         is_kokoro = eng == 'kokoro'
-        for field, visible in ((self.voice, not is_kokoro), (self.ref_text, not is_kokoro),
+        is_bark = eng == 'bark'
+        self.bark_browse.setVisible(is_bark)
+        for field, visible in ((self.bark_prompt, is_bark), (self.voice, not (is_kokoro or is_bark)), (self.ref_text, not (is_kokoro or is_bark)),
                                (self.preset_voice, is_kokoro), (self.emotion, eng == 'index25'),
                                (self.speed, eng in ('index25', 'kokoro'))):
             field.setVisible(visible)
@@ -460,7 +480,7 @@ class EngineLab(QWidget):
             self.device.setCurrentIndex(self.device.findData(getattr(self, '_clone_device', 'cpu')))
         self.device.setEnabled(True)
         self.language.setEnabled(not is_kokoro)
-        self.compare.setEnabled(not is_kokoro and self.thread is None)
+        self.compare.setEnabled(eng in ('qwen3', 'index25') and self.thread is None)
         self._last_engine = eng
         self.backend.blockSignals(True)
         self.backend.setCurrentIndex(self.backend.findData(self.config.get(eng, {}).get('backend', 'python')))
@@ -492,6 +512,9 @@ class EngineLab(QWidget):
             if index >= 0: combo.setCurrentIndex(index)
         if 'speed' in chosen:
             self.speed.setValue(float(chosen['speed']))
+        if engine == 'bark':
+            self.bark_prompt.setText(str(chosen.get('bark_prompt', '')))
+            self.speed.setValue(1.0)
         if self.backend.currentData() == 'native_vulkan':
             self._restore_native_settings(engine, self.model.currentData(), chosen.get('native_settings', {}))
             self._backend_changed()
@@ -543,6 +566,8 @@ class EngineLab(QWidget):
                 'backend': self.backend.currentData(),
                 'preset_voice': self.preset_voice.currentData() if self.engine.currentData() == 'kokoro' else '',
             }
+            if self.engine.currentData() == 'bark':
+                engines['bark']['bark_prompt'] = self.bark_prompt.text().strip()
             if self.backend.currentData() == 'native_vulkan':
                 engines[self.engine.currentData()]['native_settings'] = self._native_request_settings(self.engine.currentData(), self.model.currentData())
             profile = {**current, 'preferred_engine': self.engine.currentData(),
@@ -618,6 +643,9 @@ class EngineLab(QWidget):
         if engine == 'kokoro':
             voice = ''
             lang = KOKORO_VOICES[preset][1]
+        elif engine == 'bark':
+            voice = self.bark_prompt.text().strip()
+            speed, emotion = 1.0, 'neutral'
         else:
             voice = self.host.voices.resolve(self.voice.currentData() or '')
         name = character or (KOKORO_VOICES[preset][0] if engine == 'kokoro' else self.voice.currentText()) or 'speaker'
@@ -632,7 +660,7 @@ class EngineLab(QWidget):
             'repo': self.index_repo.text().strip() if engine == 'index25' else '',
             'output_path': str(output),
             'preset_voice': preset if engine == 'kokoro' else '',
-            'model_dir': self.kokoro_models.text().strip() if engine == 'kokoro' else '',
+            'model_dir': self.bark_models.text().strip() if engine == 'bark' else (self.kokoro_models.text().strip() if engine == 'kokoro' else ''),
         }
         backend = self.backend.currentData() if engine == self.engine.currentData() else saved.get('backend', self.config.get(engine, {}).get('backend', 'python'))
         result['backend'] = backend
@@ -775,7 +803,7 @@ class EngineLab(QWidget):
         self.elapsed_timer.stop()
         self.thread = None
         self.worker = None
-        self.generate.setEnabled(True); self.compare.setEnabled(self.engine.currentData() != 'kokoro'); self.test.setEnabled(True)
+        self.generate.setEnabled(True); self.compare.setEnabled(self.engine.currentData() in ('qwen3', 'index25')); self.test.setEnabled(True)
         self.cancel.setEnabled(False)
         self._backend_changed()
 

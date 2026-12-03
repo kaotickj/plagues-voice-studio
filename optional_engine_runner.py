@@ -98,6 +98,12 @@ def probe(engine: str, model_dir: str = '') -> dict:
         elif engine == 'index25':
             from indextts.infer_v2_5 import IndexTTS2  # noqa: F401
             import torch
+        elif engine == 'bark':
+            bark_offline_setup(model_dir)
+            import torch
+            import numpy  # noqa: F401
+            import soundfile  # noqa: F401
+            from bark import generate_audio, preload_models  # noqa: F401
         elif engine == 'kokoro':
             from kokoro_onnx import Kokoro  # noqa: F401
             import onnxruntime as ort
@@ -338,13 +344,101 @@ def kokoro_run(req: dict) -> dict:
             'onnxruntime': ort.__version__, 'model_path': str(model), 'profile': profile}
 
 
+def bark_offline_setup(directory: str):
+    """Use the installed native Suno Bark runtime and existing Large weights.
+
+    Offline flags and a torch-hub download guard are confined to this child.
+    No dependency installation, cache copying, or implicit model acquisition.
+    """
+    if not directory.strip():
+        raise RuntimeError('Select an existing Bark Large checkpoint folder.')
+    folder = Path(directory).expanduser().resolve()
+    if not all((folder / name).is_file() for name in
+               ('text_2.pt', 'coarse_2.pt', 'fine_2.pt')):
+        raise RuntimeError('Bark Large checkpoint files are missing.')
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    os.environ['SUNO_USE_SMALL_MODELS'] = 'False'
+    import torch
+    import bark.generation as generation
+    generation.CACHE_DIR = str(folder)
+    generation.USE_SMALL_MODELS = False
+
+    def no_download(*args, **kwargs):
+        raise RuntimeError('Missing cached Bark dependency (e.g. EnCodec or tokenizer). No automatic downloads.')
+
+    generation._download = no_download
+    torch.hub.download_url_to_file = no_download
+    return generation
+
+
+def bark_history_prompt(path: str):
+    """Read bounded numeric NPZ arrays only; never deserialize a pickle."""
+    import numpy as np
+    import zipfile
+    source = Path(path)
+    keys = ('semantic_prompt', 'coarse_prompt', 'fine_prompt')
+    if source.suffix.lower() != '.npz' or source.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError('Choose a Bark NPZ history prompt below 4 MiB.')
+    with zipfile.ZipFile(source) as archive:
+        entries = archive.infolist()
+        if (len(entries) != 3 or {entry.filename for entry in entries} !=
+                {key + '.npy' for key in keys} or
+                sum(entry.file_size for entry in entries) > 4 * 1024 * 1024):
+            raise ValueError('Invalid or oversized Bark history prompt archive.')
+    with np.load(source, allow_pickle=False) as pack:
+        result = {key: pack[key] for key in keys}
+    semantic, coarse, fine = (result[key] for key in keys)
+    for array, rows, limit in ((semantic, None, 10000), (coarse, 2, 1024), (fine, 8, 1024)):
+        if (array.dtype.kind not in 'iu' or not array.size or
+                (array.ndim != 1 if rows is None else
+                 array.ndim != 2 or array.shape[0] != rows) or
+                array.min() < 0 or array.max() >= limit):
+            raise ValueError('Bark history prompt contains invalid token shapes or ranges.')
+    if coarse.shape[1] != fine.shape[1] or not np.array_equal(coarse, fine[:2]):
+        raise ValueError('Bark coarse and fine history codebooks do not match.')
+    if abs(coarse.shape[1] / semantic.size - 75 / 49.9) > 0.03:
+        raise ValueError('Bark semantic and acoustic history lengths are inconsistent.')
+    return result
+
+
+def bark_run(req: dict) -> dict:
+    import numpy as np
+    import soundfile as sf
+    history = bark_history_prompt(req['voice_path'])
+    generation = bark_offline_setup(req['model_dir'])
+    import torch
+    from bark import SAMPLE_RATE, generate_audio, preload_models
+    device = _device(req.get('device', 'cpu'), torch)
+    use_gpu = device.startswith('cuda')
+    if not req['text'].strip() or len(req['text']) > 240:
+        raise ValueError('Bark requires a short, nonempty single-pass script.')
+    stage('Loading existing Bark Large checkpoints; offline only')
+    preload_models(text_use_gpu=use_gpu, coarse_use_gpu=use_gpu,
+                   fine_use_gpu=use_gpu, codec_use_gpu=use_gpu,
+                   text_use_small=False, coarse_use_small=False, fine_use_small=False)
+    tokenizer = generation.models['text']['tokenizer']
+    if len(tokenizer.encode(req['text'], add_special_tokens=False)) > 256:
+        raise ValueError('Bark input exceeds the semantic tokenizer window; split the text.')
+    stage('Generating expressive Bark speech from the selected history prompt')
+    samples = np.asarray(generate_audio(req['text'], history_prompt=history, silent=True))
+    if samples.ndim != 1 or not samples.size or not np.isfinite(samples).all():
+        raise RuntimeError('Bark returned invalid audio.')
+    with open(req['output_path'], 'xb') as output:
+        sf.write(output, samples, SAMPLE_RATE, format='WAV', subtype='PCM_16')
+    stage('Bark WAV saved')
+    return {'backend': 'native-suno-bark', 'device': device,
+            'sample_rate': SAMPLE_RATE, 'checkpoint_dir': str(generation.CACHE_DIR),
+            'history_format': 'npz', 'torch': torch.__version__}
+
+
 def main(argv: list[str]) -> int:
     if len(argv) in (3, 4) and argv[1] == '--probe':
         result = probe(argv[2], argv[3] if len(argv) == 4 else '')
         print(json.dumps(result))
         return 0 if result.get('ready') else 1
     if len(argv) != 4 or argv[1] != '--run':
-        print('Usage: optional_engine_runner.py --probe <qwen3|index25|kokoro> [model-folder] OR --run request.json result.json', file=sys.stderr)
+        print('Usage: optional_engine_runner.py --probe <qwen3|index25|kokoro|bark> [model-folder] OR --run request.json result.json', file=sys.stderr)
         return 2
     request_path, response_path = Path(argv[2]), Path(argv[3])
     try:
@@ -356,6 +450,8 @@ def main(argv: list[str]) -> int:
             index_run(req)
         elif req['engine'] == 'kokoro':
             runtime = kokoro_run(req)
+        elif req['engine'] == 'bark':
+            runtime = bark_run(req)
         else:
             raise ValueError('Unknown engine')
         result = {'ok': True, 'runtime': runtime}

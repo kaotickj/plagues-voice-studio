@@ -32,6 +32,12 @@ ENGINES = {
         'languages': ('EN', 'ES', 'JA', 'ZH', 'AR'),
         'link': 'https://github.com/index-tts/index-tts',
     },
+    'bark': {
+        'label': 'Bark Large (expressive; experimental)',
+        'models': ('suno/bark-large',),
+        'languages': ('English',),
+        'link': 'https://github.com/suno-ai/bark',
+    },
     'kokoro': {
         'label': 'Kokoro',
         'models': ('Kokoro-82M/v1.0-INT8',),
@@ -58,6 +64,16 @@ def kokoro_model_files(directory: str) -> tuple[Path, Path]:
         raise EngineError('Kokoro needs kokoro-v1.0.int8.onnx and voices-v1.0.bin in its model folder. '
                           'Run scripts/setup_kokoro_windows.ps1 -DownloadModels or choose an existing folder.')
     return model, voices
+
+
+def bark_model_files(directory: str) -> tuple[Path, ...]:
+    if not directory.strip():
+        raise EngineError('Select the existing Bark Large checkpoint folder; no downloads are performed.')
+    folder = Path(directory).expanduser()
+    files = tuple(folder / name for name in ('text_2.pt', 'coarse_2.pt', 'fine_2.pt'))
+    if not all(p.is_file() for p in files):
+        raise EngineError('Bark Large requires text_2.pt, coarse_2.pt and fine_2.pt in the selected folder.')
+    return files
 
 
 class EngineError(RuntimeError):
@@ -111,6 +127,8 @@ def check_configuration(engine: str, python_exe: str, repo: str = '', model_dir:
                                   '<repository>/checkpoints/config.yaml or the configured shared model directory.')
     if engine == 'kokoro':
         kokoro_model_files(model_dir)
+    if engine == 'bark':
+        bark_model_files(model_dir)
     if not runtime_script_path().is_file():
         raise EngineError('Optional engine runner missing from the application package.')
 
@@ -137,7 +155,13 @@ def clean_request(request: dict) -> dict:
     ref_path = Path(str(request.get('voice_path', ''))).expanduser()
     preset = str(request.get('preset_voice', ''))
     model_dir = str(request.get('model_dir', ''))
-    if engine == 'kokoro':
+    if engine == 'bark':
+        if len(text) > 240:
+            raise EngineError('Bark experimental single-pass input is limited to 240 prepared characters; split at a sentence boundary.')
+        if not ref_path.is_file() or ref_path.suffix.lower() != '.npz':
+            raise EngineError('Choose an existing Bark history prompt (.npz), not a WAV reference.')
+        bark_model_files(model_dir)
+    elif engine == 'kokoro':
         if preset not in KOKORO_VOICES:
             raise EngineError('Select a supported Kokoro preset voice.')
         if language != KOKORO_VOICES[preset][1]:
@@ -173,6 +197,9 @@ def clean_request(request: dict) -> dict:
                                       'ref_text': str(request.get('ref_text', ''))})
         except NativeVulkanError as exc:
             raise EngineError(str(exc)) from exc
+    if engine == 'bark':
+        if backend != 'python' or speed != 1.0:
+            raise EngineError('Bark uses its isolated Python runtime and native speaking speed.')
     if engine == 'kokoro' and device == 'cuda':
         raise EngineError('Kokoro uses CPU, Auto or DirectML GPU. Select DirectML for Radeon.')
     if engine != 'kokoro' and device == 'directml':
@@ -188,7 +215,7 @@ def clean_request(request: dict) -> dict:
            ('native_executable', 'native_sha256', 'native_model_dir', 'native_gpu_lock')},
         'repo': str(request.get('repo', '')),
         'preset_voice': preset if engine == 'kokoro' else '',
-        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine == 'kokoro' else '',
+        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine in ('kokoro', 'bark') else '',
         'profile': bool(request.get('profile', False)) if engine == 'kokoro' else False,
     }
 
@@ -219,6 +246,7 @@ class EngineRegistry:
         suffix = 'Scripts/python.exe' if sys.platform == 'win32' else 'bin/python'
         runtimes = [folder / 'kokoro-directml' / suffix, folder / 'kokoro-onnx' / suffix]
         python = next((p for p in runtimes if p.is_file()), runtimes[-1])
+        defaults['bark'] = {'python': '', 'model_dir': '', 'backend': 'python'}
         defaults['kokoro'] = {'python': str(python) if python.is_file() else '',
                               'model_dir': str(root() / 'models' / 'speech' / 'kokoro')}
         if not self.path.is_file():
@@ -482,7 +510,7 @@ def execute_probe(engine: str, python_exe: str, repo: str = '', timeout: int = 1
         raise EngineCancelled('Cancelled')
     kwargs = {'cwd': str(Path(repo).resolve())} if engine == 'index25' else {}
     command = [python_exe, '-I', '-u', '-X', 'faulthandler', str(runtime_script_path()), '--probe', engine]
-    if engine == 'kokoro':
+    if engine in ('kokoro', 'bark'):
         command.append(model_dir)
     with tempfile.TemporaryDirectory(prefix='pvs-probe-') as temp:
         logfile = (_diagnostic_path(engine + '-probe', diagnostic_dir)

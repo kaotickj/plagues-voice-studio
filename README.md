@@ -262,3 +262,29 @@ The links are also available under **Help → Support Project Development** in t
 ## Licensing
 
 MIT applies to original project code subject to the included `LICENSE`. Windows GUI binaries include GPL PyQt6 and are distributed under GPL v3; see [BINARY_LICENSE.md](BINARY_LICENSE.md) for the full-license location and corresponding source directions. Chatterbox is by Resemble AI. Optional engines have their own terms; IndexTTS 2.5 uses a **Bilibili Model Use License Agreement**. Optional speech/writing engine weights and runtimes are not bundled in the standard slim package. See `THIRD_PARTY_NOTICES.md` and upstream model cards before redistributing model bundles.
+
+
+## Experimental Bark Large (development candidate)
+
+Voice Engines can select **Bark Large** using an existing isolated Python runtime
+with the native Suno Bark package, its existing tokenizer and EnCodec caches,
+and a directory containing `text_2.pt`, `coarse_2.pt`, and `fine_2.pt`.
+Select an existing authorized numeric Bark history prompt (`.npz`) for the
+character and save the character profile to retain the path. A WAV reference
+is not a Bark history prompt. No automatic encoding, installation or model
+download is implemented in this increment. A Transformers-only model snapshot
+is not the same checkpoint format; do not convert or duplicate models blindly.
+
+Test selected engine checks imports and checkpoint presence, not actual synthesis.
+The experimental English single-pass adapter preserves cues such as
+`[laughs]`, `[sighs]`, `[gasps]`, emphasis and ellipses, limits prepared input
+to 240 characters and rejects more than 256 tokenizer tokens. These are
+conservative engineering bounds, not a guarantee of complete speech or
+speaker similarity. Automatic long-text batching remains coordinated under
+[ACAR #42](https://github.com/kaotickj/applied-computational-audio-research/issues/42).
+No changes to existing engine environments or GPU policies. Use only authorized
+references; verify applicable codec/model rights before distribution.
+Native Bark API and checkpoint names are based on [Suno Bark source
+f4f32d4](https://github.com/suno-ai/bark/tree/f4f32d4cd480dfec1c245d258174bc9bde3c2148).
+WAV-to-history encoding, installed runtime compatibility, actual generation,
+acoustic quality and packaging qualification remain pending.
