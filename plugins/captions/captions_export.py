@@ -123,7 +123,8 @@ def build_captions(media, sidecar=None, script=None, ignore_sidecar=False, *, dr
                 cues=recognized;timing='whisper_estimate'
         core.srt_text(cues,duration)
         return {'cues':cues,'duration_ms':duration,'audio_sha256':digest,
-                'text_origin':origin,'timing':timing,'review_required':True,'draft':metadata['kind']!='typed'}
+                'text_origin':origin,'timing':timing,'review_required':True,'draft':metadata['kind']!='typed',
+                'recognition_backend':'Vulkan0' if origin in ('final_audio_cohere','original_capture_cohere') else None}
 
 
 def output_path(media,output=None):

@@ -43,6 +43,7 @@ class CohereCaptionsTest(unittest.TestCase):
                     data=json.loads(out.read_text())
                     self.assertEqual(data['transcription'][0]['text'],text)
                     self.assertEqual(data['transcription'][0]['offsets'],{'from':0,'to':1000})
+                    self.assertEqual(data['recognition_backend'],'Vulkan0')
                 args=run.call_args.args[0]
                 self.assertEqual(args[0],str(exe))
                 self.assertEqual(args[args.index('--device-index')+1],'0')

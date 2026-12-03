@@ -33,7 +33,8 @@ def main():
     if not isinstance(text,str) or not text.strip() or len(text)>core.MAX_TEXT:
         raise ValueError('The local Cohere runtime returned no usable caption text.')
     with a.output.open('x',encoding='utf-8') as file:
-        json.dump({'transcription':[{'offsets':{'from':0,'to':duration},'text':text}]},file,ensure_ascii=False)
+        json.dump({'recognition_backend':result['bound_backend'],'recognition_model':result['model'],
+                   'transcription':[{'offsets':{'from':0,'to':duration},'text':text}]},file,ensure_ascii=False)
     return 0
 
 
