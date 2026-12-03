@@ -350,8 +350,8 @@ def test_bark_existing_checkpoint_and_history_request(tmp_path):
     assert oe.clean_request(clean) == clean
     with pytest.raises(oe.EngineError, match='history prompt'):
         oe.clean_request({**r, 'voice_path': str(tmp_path / 'voice.wav')})
-    with pytest.raises(oe.EngineError, match='240'):
-        oe.clean_request({**r, 'text': 'a' * 241})
+    manuscript = 'Keep reading. ' * 400
+    assert oe.clean_request({**r, 'text': manuscript})['text'] == manuscript
     (tmp_path / 'fine_2.pt').unlink()
     with pytest.raises(oe.EngineError, match='checkpoint|requires'):
         oe.clean_request(r)

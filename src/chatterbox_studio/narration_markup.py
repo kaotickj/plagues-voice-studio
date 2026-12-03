@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from .text_split import split_script
 
 
 @dataclass(frozen=True)
@@ -111,18 +112,18 @@ def parse_script(text: str) -> list[RenderStep]:
     return result
 
 
-def plan_script(text: str, max_chars: int, default_gap_ms: int) -> list[RenderStep]:
+def plan_script(text: str, max_chars: int, default_gap_ms: int, *,
+                split_speech=split_script) -> list[RenderStep]:
     """Split styled passages into manageable chunks and insert default inter-chunk gaps.
 
     Explicit pause replaces, rather than adds to, the default segment gap.
     """
-    from .text_split import split_script
     expanded: list[RenderStep] = []
     for step in parse_script(text):
         if step.kind == 'pause':
             expanded.append(step)
         else:
-            for part in split_script(step.text, max_chars):
+            for part in split_speech(step.text, max_chars):
                 expanded.append(RenderStep("speech", text=part, rate=step.rate,
                                            volume=step.volume, emphasis=step.emphasis))
     output: list[RenderStep] = []

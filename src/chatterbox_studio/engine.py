@@ -11,14 +11,12 @@ from pathlib import Path
 from typing import Callable
 import numpy as np
 
+from .audio_assembly import GenerationCancelled, apply_local_effects, write_narration_wav
+
 from .jobs import NarrationJob
 from .paths import bundled_models_dir, user_data_dir
 from .model_downloads import MODELS, has_required_files, installed_model_directory
 from .export_metadata import write_export_metadata
-
-
-class GenerationCancelled(Exception):
-    pass
 
 
 def resolve_device(requested: str) -> str:
@@ -83,38 +81,6 @@ def load_model(model_id: str, device: str, *, local_only=False, model_path=None)
     raise ValueError(f"Unknown model: {model_id}")
 
 
-def apply_local_effects(audio: np.ndarray, sample_rate: int, rate: float = 1.0,
-                        volume: float = 1.0, emphasis: bool = False, peak_limit: float | None = None) -> np.ndarray:
-    """Apply post-synthesis effects. Rate uses FFmpeg atempo to preserve pitch.
-
-    Emphasis is a modest gain lift, not a promise of natural TTS prosody.
-    """
-    result = np.asarray(audio, dtype=np.float32).reshape(-1)
-    if abs(rate - 1.0) > 1e-6:
-        import imageio_ffmpeg
-        executable = imageio_ffmpeg.get_ffmpeg_exe()
-        proc = subprocess.run([
-            executable, '-hide_banner', '-loglevel', 'error', '-nostdin',
-            '-f', 'f32le', '-ar', str(sample_rate), '-ac', '1', '-i', 'pipe:0',
-            '-af', f'atempo={rate:.6f}', '-f', 'f32le', 'pipe:1'
-        ], input=result.astype('<f4').tobytes(), capture_output=True, check=False)
-        if proc.returncode != 0:
-            raise RuntimeError('Could not apply speaking rate: ' + proc.stderr.decode(errors='replace')[-600:])
-        result = np.frombuffer(proc.stdout, dtype='<f4').copy()
-        if not result.size:
-            raise RuntimeError('Speaking-rate processor produced empty audio')
-    gain = volume * (1.15 if emphasis else 1.0)
-    if gain != 1.0:
-        result = result * gain
-    if peak_limit is not None:
-        if not 0 < peak_limit < 1:
-            raise ValueError("Output peak limit must be between zero and one")
-        peak = float(np.max(np.abs(result))) if result.size else 0.0
-        if peak > peak_limit:
-            result = result * (peak_limit / peak)
-    return np.clip(result, -1.0, 1.0)
-
-
 class Engine:
     """Caches one model at a time to avoid accumulating VRAM use."""
     def __init__(self, model_loader=load_model, *, local_only=False, output_peak_limit=None):
@@ -150,7 +116,6 @@ class Engine:
             return render_external(job, report, progress, cancelled)
         settings = job.effective_settings()
         steps = job.render_steps()
-        import soundfile as sf
         import torch
         device = resolve_device(job.device)
         if cancelled():
@@ -173,8 +138,13 @@ class Engine:
             model.conds = self.builtin_voice
             if model.conds is None:
                 raise RuntimeError("This model has no built-in voice. Import a reference recording.")
-        speech_total = sum(step.kind == "speech" for step in steps)
-        speech_index = 0
+        def generate(chunk):
+            with torch.inference_mode():
+                audio = model.generate(chunk, **job.generation_kwargs())
+            if hasattr(audio, "detach"):
+                audio = audio.detach().cpu().numpy()
+            return np.asarray(audio).reshape(-1)
+
         target = unique_output_path(Path(job.output_path).expanduser())
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(target.name + '.partial.wav')
@@ -182,33 +152,9 @@ class Engine:
         temporary.unlink(missing_ok=True)
         mp3_temp.unlink(missing_ok=True)
         try:
-            with sf.SoundFile(str(temporary), mode="w", samplerate=int(model.sr),
-                              channels=1, subtype="PCM_16", format="WAV") as file:
-                for step in steps:
-                    if cancelled():
-                        raise GenerationCancelled()
-                    if step.kind == 'pause':
-                        if step.pause_ms:
-                            file.write(np.zeros(round(model.sr * step.pause_ms / 1000), dtype=np.float32))
-                        continue
-                    speech_index += 1
-                    chunk = step.text
-                    report(f"Generating segment {speech_index}/{speech_total} ({len(chunk)} characters)")
-                    args = job.generation_kwargs()
-                    # Turbo and Nano do not support cfg or exaggeration during generation.
-                    with torch.inference_mode():
-                        audio = model.generate(chunk, **args)
-                    if hasattr(audio, "detach"):
-                        audio = audio.detach().cpu().numpy()
-                    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
-                    if audio.size == 0 or not np.all(np.isfinite(audio)):
-                        raise RuntimeError(f"Model returned invalid audio for segment {speech_index}")
-                    audio = apply_local_effects(audio, int(model.sr), step.rate,
-                                                step.volume, step.emphasis, peak_limit=self.output_peak_limit)
-                    file.write(audio)
-                    progress(speech_index, speech_total)
-                    if cancelled():
-                        raise GenerationCancelled()
+            write_narration_wav(temporary, steps, int(model.sr), generate, report,
+                                progress=progress, cancelled=cancelled,
+                                peak_limit=self.output_peak_limit)
             if job.format == "mp3":
                 report("Encoding MP3...")
                 import imageio_ffmpeg

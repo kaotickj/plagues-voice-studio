@@ -276,12 +276,13 @@ download is implemented in this increment. A Transformers-only model snapshot
 is not the same checkpoint format; do not convert or duplicate models blindly.
 
 Test selected engine checks imports and checkpoint presence, not actual synthesis.
-The experimental English single-pass adapter preserves cues such as
-`[laughs]`, `[sighs]`, `[gasps]`, emphasis and ellipses, limits prepared input
-to 240 characters and rejects more than 256 tokenizer tokens. These are
-conservative engineering bounds, not a guarantee of complete speech or
-speaker similarity. Automatic long-text batching remains coordinated under
-[ACAR #42](https://github.com/kaotickj/applied-computational-audio-research/issues/42).
+Bark renders long English scripts through the narration planner and streams a
+single WAV. It keeps native cues such as `[laughs]` intact, applies narration
+directives, and uses the selected history prompt throughout. Each speech span
+must fit 240 characters and 256 tokens under the loaded Bark tokenizer. An
+indivisible cue that exceeds either budget raises an error before synthesis.
+The planner inserts 180 ms between adjacent speech chunks unless an explicit
+pause supplies the gap. See [ACAR #42](https://github.com/kaotickj/applied-computational-audio-research/issues/42).
 No changes to existing engine environments or GPU policies. Use only authorized
 references; verify applicable codec/model rights before distribution.
 Native Bark API and checkpoint names are based on [Suno Bark source

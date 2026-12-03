@@ -141,7 +141,9 @@ def clean_request(request: dict) -> dict:
     # The isolated runner receives only the explicitly prepared render input.
     original_text = str(request.get('original_text', request.get('text', '')))
     text = original_text
-    if not 1 <= len(text.strip()) <= 5000:
+    if not text.strip():
+        raise EngineError('Provide text for generation.')
+    if engine != 'bark' and len(text.strip()) > 5000:
         raise EngineError('Provide 1–5,000 characters of text per optional-engine generation.')
     model = str(request.get('model', ''))
     if model not in ENGINES[engine]['models']:
@@ -150,14 +152,12 @@ def clean_request(request: dict) -> dict:
     if language not in ENGINES[engine]['languages']:
         raise EngineError('Unsupported language for selected engine')
     text = prepare_render_text(original_text, language)
-    if len(text) > 5000:
+    if engine != 'bark' and len(text) > 5000:
         raise EngineError('Prepared text exceeds 5,000 characters; split it into smaller passages.')
     ref_path = Path(str(request.get('voice_path', ''))).expanduser()
     preset = str(request.get('preset_voice', ''))
     model_dir = str(request.get('model_dir', ''))
     if engine == 'bark':
-        if len(text) > 240:
-            raise EngineError('Bark experimental single-pass input is limited to 240 prepared characters; split at a sentence boundary.')
         if not ref_path.is_file() or ref_path.suffix.lower() != '.npz':
             raise EngineError('Choose an existing Bark history prompt (.npz), not a WAV reference.')
         bark_model_files(model_dir)
@@ -566,12 +566,16 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
     output.parent.mkdir(parents=True, exist_ok=True)
     if cancelled is not None and cancelled.is_set():
         raise EngineCancelled('Cancelled')
-    with tempfile.TemporaryDirectory(prefix='pvs-engine-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='pvs-engine-',
+                                     dir=output.parent if engine == 'bark' else None) as temporary:
         root = Path(temporary)
         source, response = root / 'request.json', root / 'result.json'
         logfile = (_diagnostic_path(engine + '-generate', diagnostic_dir)
                    if diagnostic_dir is not None else root / 'process.log')
-        source.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
+        runner_request = request
+        if engine == 'bark':
+            runner_request = {**request, 'output_path': str(root / 'narration.wav')}
+        source.write_text(json.dumps(runner_request, ensure_ascii=False), encoding='utf-8')
         command = [python_exe, '-I', '-u', '-X', 'faulthandler', str(runtime_script_path()), '--run', str(source), str(response)]
         kwargs = {'cwd': str(Path(request['repo']).resolve())} if engine == 'index25' else {}
         start = time.monotonic()
@@ -600,8 +604,13 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
         if not result.get('ok'):
             raise EngineError(str(result.get('error', 'Unknown engine error')) +
                               '\n' + detail[-1000:] + f'\nLog: {logfile}')
-        if not output.is_file() or output.stat().st_size < 44:
+        rendered = Path(runner_request['output_path'])
+        if not rendered.is_file() or rendered.stat().st_size < 44:
             raise EngineError('Engine returned success but did not create a valid-sized WAV file.')
+        if engine == 'bark':
+            if cancelled is not None and cancelled.is_set():
+                raise EngineCancelled('Cancelled')
+            os.link(rendered, output)  # Publish the completed WAV without overwriting a raced export.
         atomic_json_write(output.with_suffix('.json'), {
             'engine': engine, 'model': request['model'], 'language': request['language'],
             'text': request['original_text'],

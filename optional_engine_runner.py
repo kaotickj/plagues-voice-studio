@@ -403,32 +403,35 @@ def bark_history_prompt(path: str):
 
 
 def bark_run(req: dict) -> dict:
-    import numpy as np
-    import soundfile as sf
+    # The optional interpreter runs with -I. Use the same owned sources
+    # shipped for isolated children by ChatterboxStudio.spec.
+    base = Path(__file__).resolve().parent
+    sources = base / 'rocm_source'
+    sys.path.insert(0, str(sources if sources.is_dir() else base / 'src'))
+    from chatterbox_studio.bark_planning import plan_bark_narration
+    from chatterbox_studio.audio_assembly import write_narration_wav
     history = bark_history_prompt(req['voice_path'])
     generation = bark_offline_setup(req['model_dir'])
     import torch
     from bark import SAMPLE_RATE, generate_audio, preload_models
     device = _device(req.get('device', 'cpu'), torch)
     use_gpu = device.startswith('cuda')
-    if not req['text'].strip() or len(req['text']) > 240:
-        raise ValueError('Bark requires a short, nonempty single-pass script.')
     stage('Loading existing Bark Large checkpoints; offline only')
     preload_models(text_use_gpu=use_gpu, coarse_use_gpu=use_gpu,
                    fine_use_gpu=use_gpu, codec_use_gpu=use_gpu,
                    text_use_small=False, coarse_use_small=False, fine_use_small=False)
     tokenizer = generation.models['text']['tokenizer']
-    if len(tokenizer.encode(req['text'], add_special_tokens=False)) > 256:
-        raise ValueError('Bark input exceeds the semantic tokenizer window; split the text.')
-    stage('Generating expressive Bark speech from the selected history prompt')
-    samples = np.asarray(generate_audio(req['text'], history_prompt=history, silent=True))
-    if samples.ndim != 1 or not samples.size or not np.isfinite(samples).all():
-        raise RuntimeError('Bark returned invalid audio.')
+    steps = plan_bark_narration(req['text'], tokenizer)
+
+    def generate(chunk):
+        return generate_audio(chunk, history_prompt=history, silent=True)
+
     with open(req['output_path'], 'xb') as output:
-        sf.write(output, samples, SAMPLE_RATE, format='WAV', subtype='PCM_16')
+        write_narration_wav(output, steps, SAMPLE_RATE, generate, stage)
     stage('Bark WAV saved')
     return {'backend': 'native-suno-bark', 'device': device,
             'sample_rate': SAMPLE_RATE, 'checkpoint_dir': str(generation.CACHE_DIR),
+            'speech_segments': sum(step.kind == 'speech' for step in steps),
             'history_format': 'npz', 'torch': torch.__version__}
 
 
