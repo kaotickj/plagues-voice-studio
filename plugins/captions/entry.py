@@ -36,6 +36,7 @@ class Captions(QWidget):
         self.language=QComboBox()
         self.language.addItem('English','en');self.language.addItem('Auto-detect (multilingual model)','auto')
         self.fast_runtime=core.fast_runtime()
+        self.cohere_runtime=core.cohere_runtime()
         self.ctc_runtime=core.ctc_runtime()
         self.explicit_sidecar=None
         self.use_sidecar=QCheckBox('Use matching WAV JSON')
@@ -47,10 +48,14 @@ class Captions(QWidget):
         self.fast.setChecked(self.fast_runtime is not None)
         self.fast.setEnabled(self.fast_runtime is not None)
         self.fast.toggled.connect(self.refresh)
+        self.cohere=QCheckBox('Use installed Cohere Transcribe (GPU)')
+        self.cohere.setEnabled(self.cohere_runtime is not None)
+        self.cohere.toggled.connect(self.refresh)
         self.language.currentIndexChanged.connect(self.refresh)
         self.language.setAccessibleName('Recording language')
         rows.addRow('Language',self.language)
         if self.fast_runtime is not None:rows.addRow('',self.fast)
+        if self.cohere_runtime is not None:rows.addRow('',self.cohere)
         group.addLayout(rows)
         self.script=QPlainTextEdit()
         self.script.setAccessibleName('Optional supplied spoken script')
@@ -99,11 +104,15 @@ class Captions(QWidget):
         self.export.setEnabled(not self.is_busy and self.duration is not None and bool(self.review.document().characterCount()>1))
         fast_available=self.fast_runtime is not None and self.language.currentData()=='en'
         for widget in [*self.inputs[:2],self.script,self.language,self.use_sidecar,self.pick_sidecar]:widget.setEnabled(not self.is_busy)
-        self.fast.setEnabled(not self.is_busy and fast_available)
-        for widget in self.inputs[2:]:widget.setEnabled(not self.is_busy and not self.uses_fast())
+        self.fast.setEnabled(not self.is_busy and fast_available and not self.uses_cohere())
+        self.cohere.setEnabled(not self.is_busy and self.cohere_runtime is not None and self.language.currentData()=='en')
+        for widget in self.inputs[2:]:widget.setEnabled(not self.is_busy and not self.uses_fast() and not self.uses_cohere())
 
     def uses_fast(self):
-        return self.fast_runtime is not None and self.fast.isChecked() and self.language.currentData()=='en'
+        return self.fast_runtime is not None and self.fast.isChecked() and self.language.currentData()=='en' and not self.uses_cohere()
+
+    def uses_cohere(self):
+        return self.cohere_runtime is not None and self.cohere.isChecked() and self.language.currentData()=='en'
 
     def source_changed(self):
         self.duration=None
@@ -158,6 +167,7 @@ class Captions(QWidget):
             self.fallback_reason=''
             self.lang=self.language.currentData()
             self.job_fast=self.uses_fast()
+            self.job_cohere=self.uses_cohere()
             self.work=tempfile.TemporaryDirectory(prefix='pvs-captions-')
             self.root=Path(self.work.name)
             self.audio=self.root/'final.wav'
@@ -187,11 +197,19 @@ class Captions(QWidget):
 
     def recognize(self,source=False):
         self.stage='recognize_source' if source else 'recognize_final'
-        self.status.setText('Transcribing original capture on CPU for a draft…' if source else
-                            'Transcribing final recording on CPU for a draft…')
+        location='original capture' if source else 'final recording'
+        self.status.setText('Transcribing '+location+(' with Cohere on GPU…' if self.job_cohere else
+                            ' with Fast English on CPU…' if self.job_fast else ' with local Whisper…'))
         audio=self.root/'capture.wav' if source else self.audio
         self.prefix=self.root/('source-asr' if source else 'final-asr')
-        if self.job_fast:
+        if self.job_cohere:
+            python=shutil.which('python3')
+            if not python:raise ValueError('A local Python executable is required for Cohere captions.')
+            worker=Path(__file__).resolve().with_name('captions_cohere_worker.py')
+            handy,_=self.cohere_runtime
+            self.run_process(python,['-I','-B',str(worker),'--handy',str(handy),
+                                     '--audio',str(audio),'--output',str(self.prefix.with_suffix('.json'))],3_600_000)
+        elif self.job_fast:
             python,site,model=self.fast_runtime
             worker=Path(__file__).resolve().with_name('captions_worker.py')
             self.run_process(str(python),['-I','-B',str(worker),'--site',str(site),'--model',str(model),
@@ -223,7 +241,10 @@ class Captions(QWidget):
             self.fallback_reason=message
             self.recognize()
         else:
-            self.publish(self.final_guess,'Editable draft from final-audio Whisper. Forced alignment was not used: '+message+(' '+self.fallback_reason if self.fallback_reason else ''))
+            if self.job_cohere:
+                self.done('Cohere recognized words, but local forced alignment failed; no timed captions were produced. '+message)
+            else:
+                self.publish(self.final_guess,'Editable draft from final-audio Whisper. Forced alignment was not used: '+message+(' '+self.fallback_reason if self.fallback_reason else ''))
 
     def publish(self,cues,message):
         formatted=core.srt_text(cues,self.decoded_duration)
@@ -247,7 +268,7 @@ class Captions(QWidget):
                     self.recognize()
                 else:
                     self.done({'decode':'Audio could not be decoded.','sidecar':'Could not verify the matching WAV JSON.'}.get(
-                                 self.stage,'Local Whisper could not transcribe this recording.'))
+                                 self.stage,'Local Cohere could not transcribe this recording.' if self.job_cohere else 'Local Whisper could not transcribe this recording.'))
                 return
             if self.stage=='sidecar':
                 meta=json.loads((self.root/'verified.json').read_text(encoding='utf-8'))
@@ -303,8 +324,9 @@ class Captions(QWidget):
                 self.recognize()
                 return
             if not is_source:self.final_guess=cues
+            name='Cohere' if self.job_cohere else 'Whisper'
             self.align(' '.join(c.text for c in cues),'capture' if is_source else 'recognition',
-                       'original-capture Whisper draft' if is_source else 'final-audio Whisper draft')
+                       'original-capture '+name+' draft' if is_source else 'final-audio '+name+' draft')
         except (OSError,ValueError,EOFError,KeyError) as exc:
             self.done(str(exc) if isinstance(exc,ValueError) else 'Could not read the temporary audio or timing results. Nothing was exported.')
 

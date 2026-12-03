@@ -19,6 +19,12 @@ modify the recording or upload anything.
   it transcribes the final recording itself. If draft realignment is
   unavailable/unsuitable, it uses only Whisper timings from the final
   recording, never microphone timestamps as replacement final timings.
+- **Optional Cohere GPU recognition:** When the local Handy executable and
+  Cohere Transcribe Q8 model are already installed, select **Use installed
+  Cohere Transcribe (GPU)**. Captions requests Vulkan device 0 and rejects a
+  CPU binding. Cohere returns words without timestamps, so the installed CPU
+  forced aligner must produce valid timings before Captions offers an SRT.
+  If alignment fails or is outside its limits, no timed draft is published.
 - Review wording and timing against playback before publishing. An acoustic
   score is not proof of accuracy. The last successful draft for the same
   selected file remains available after a failure or cancellation.
@@ -27,7 +33,9 @@ modify the recording or upload anything.
 
 FFmpeg and an installed local runtime are required; nothing is downloaded.
 Whisper supports English and multilingual auto-detection with compatible
-existing weights. The optional English Broadcast Station forced aligner uses
+existing weights. The optional Cohere Q8 route uses Handy's local headless
+transcription command with its already downloaded model; it is off by default.
+The optional English Broadcast Station forced aligner uses
 four CPU threads, a local wav2vec2 checkpoint and installed Torch/TorchAudio.
 This bounded pass supports up to two minutes and 1,800 script characters.
 Outside those limits, unassisted recognition can still provide a draft;
@@ -39,7 +47,7 @@ forced-alignment packaging/runtime has not been verified.
 
 An explicit export integration can run `python3 -I -B captions_export.py
 --audio recording.wav [--sidecar recording.json | --ignore-sidecar |
---script-file exact.txt | --draft-file mic-asr.txt]` on a separate worker. It saves a new sibling SRT
+--script-file exact.txt | --draft-file mic-asr.txt] [--engine cohere]` on a separate worker. It saves a new sibling SRT
 without replacing an existing file and reports audio SHA-256 and
 text/timing provenance as JSON on stdout (no transcript text). `build_captions`
 returns the actual validated cue objects, and `save_new_srt` can publish

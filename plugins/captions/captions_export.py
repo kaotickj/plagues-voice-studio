@@ -33,10 +33,16 @@ def _decode(media,target,ffmpeg,identity):
     return core.audio_duration(target)
 
 
-def _recognize(path,work):
+def _recognize(path,work,engine='native'):
     prefix=work/(path.stem+'-draft')
-    fast=core.fast_runtime()
-    if fast:
+    fast=core.fast_runtime() if engine=='native' else None
+    if engine=='cohere':
+        runtime=core.cohere_runtime()
+        if not runtime:raise ValueError('The local Cohere Q8 runtime is not installed.')
+        handy,_=runtime
+        child([sys.executable,'-I','-B',HERE/'captions_cohere_worker.py','--handy',handy,
+               '--audio',path,'--output',prefix.with_suffix('.json')],3600)
+    elif fast:
         python,site,model=fast
         child([python,'-I','-B',HERE/'captions_worker.py','--site',site,'--model',model,
                '--audio',path,'--output',prefix.with_suffix('.json')],3600)
@@ -65,13 +71,14 @@ def _align(text,audio,work):
         return core.decode_result(result,duration)
 
 
-def build_captions(media, sidecar=None, script=None, ignore_sidecar=False, *, draft=None):
+def build_captions(media, sidecar=None, script=None, ignore_sidecar=False, *, draft=None, engine='native'):
     """Return validated Cue objects and timing/transcript provenance; no final writes.
 
     Call from a worker, never on the Qt event thread. Text from a verified
     microphone transcript is a draft, not a claim of verbatim speech.
     """
     ffmpeg=shutil.which('ffmpeg')
+    if engine not in ('native','cohere'):raise ValueError('Choose a supported local recognition engine.')
     final=core.media_ready(media,ffmpeg)
     identity=core.file_identity(final)
     with final.open('rb') as f:
@@ -102,16 +109,17 @@ def build_captions(media, sidecar=None, script=None, ignore_sidecar=False, *, dr
                 if metadata['source']:
                     capture=directory/'capture.wav'
                     _decode(Path(metadata['source']['path']),capture,ffmpeg,tuple(metadata['source']['identity']))
-                    text=' '.join(x.text for x in _recognize(capture,directory))
-                    origin='original_capture_whisper'
+                    text=' '.join(x.text for x in _recognize(capture,directory,engine))
+                    origin='original_capture_cohere' if engine=='cohere' else 'original_capture_whisper'
                 cues=_align(text,audio,directory)
             except (ValueError,OSError,subprocess.TimeoutExpired):
                 pass  # Safe alternative uses the final recording, not source timing.
         if cues is None:
-            origin='final_audio_whisper'
-            recognized=_recognize(audio,directory)
+            origin='final_audio_cohere' if engine=='cohere' else 'final_audio_whisper'
+            recognized=_recognize(audio,directory,engine)
             try:cues=_align(' '.join(x.text for x in recognized),audio,directory)
             except (ValueError,OSError,subprocess.TimeoutExpired):
+                if engine=='cohere':raise ValueError('Cohere text was recognized, but local forced alignment failed; no timed captions were produced.')
                 cues=recognized;timing='whisper_estimate'
         core.srt_text(cues,duration)
         return {'cues':cues,'duration_ms':duration,'audio_sha256':digest,
@@ -151,6 +159,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--audio',required=True,type=Path)
     p.add_argument('--output',type=Path)
+    p.add_argument('--engine',choices=('native','cohere'),default='native')
     m=p.add_mutually_exclusive_group()
     m.add_argument('--sidecar',type=Path);m.add_argument('--ignore-sidecar',action='store_true')
     m.add_argument('--script-file',type=Path);m.add_argument('--draft-file',type=Path)
@@ -165,7 +174,7 @@ def main():
         if arg.draft_file:
             with arg.draft_file.open('rb') as f:draft=f.read(core.MAX_TEXT+1).decode('utf-8')
             if not draft.strip():raise ValueError('The supplied microphone draft is empty.')
-        result=build_captions(arg.audio,arg.sidecar,script,arg.ignore_sidecar,draft=draft)
+        result=build_captions(arg.audio,arg.sidecar,script,arg.ignore_sidecar,draft=draft,engine=arg.engine)
         output=save_new_srt(result,arg.audio,output)
         print(json.dumps({'ok':True,'output':str(output),**{k:v for k,v in result.items() if k!='cues'}}))
     except (OSError,ValueError,EOFError,KeyboardInterrupt,subprocess.TimeoutExpired) as exc:

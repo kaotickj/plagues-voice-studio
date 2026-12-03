@@ -8,6 +8,7 @@ import wave
 
 MAX_SECONDS=7200
 MAX_TEXT=1_000_000
+COHERE_MODEL_ID='handy-computer/cohere-transcribe-03-2026-gguf/cohere-transcribe-03-2026-Q8_0.gguf'
 FORMATS={'.wav':'wav','.mp3':'mp3','.flac':'flac','.m4a':'mov','.mp4':'mov','.mov':'mov',
          '.mkv':'matroska','.webm':'matroska','.ogg':'ogg','.opus':'ogg','.aac':'aac'}
 WORD=re.compile(r"[^\W_]+(?:['’][^\W_]+)*",re.UNICODE)
@@ -39,6 +40,19 @@ def fast_runtime():
     if python.is_file() and (site/'faster_whisper').is_dir() and all((model/name).is_file() for name in ('model.bin','tokenizer.json')):
         return python,site,model
     return None
+
+
+def cohere_runtime():
+    """Find an already installed Handy Q8 model; never trigger a download."""
+    from shutil import which
+    import os
+    local=Path.home()/'.local/bin/handy'
+    executable=str(local) if local.is_file() else which('handy') or ''
+    if not Path(executable).is_file() or not os.access(executable,os.X_OK):return None
+    cache=Path.home()/'.cache/huggingface/hub/models--handy-computer--cohere-transcribe-03-2026-gguf'
+    files=list(cache.glob('snapshots/*/cohere-transcribe-03-2026-Q8_0.gguf'))
+    if not any(p.is_file() and p.resolve().is_relative_to(cache.resolve()) for p in files):return None
+    return Path(executable),COHERE_MODEL_ID
 
 
 def paths_ready(media, ffmpeg, engine, model, fast=False):

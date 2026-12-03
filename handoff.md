@@ -1,5 +1,13 @@
 # Application continuity handoff
 
+## Optional Cohere Captions development checkpoint (2026-12-03)
+
+An isolated development branch adds an opt-in installed Cohere Transcribe Q8 GPU recognition route to the Captions plugin. The existing Fast English CPU and Whisper choices remain the defaults. The new route requests Vulkan device 0 through the local Handy batch CLI, verifies the returned GPU backend, and uses the existing CPU forced aligner for timed captions. Cohere does not provide word timings through this runtime; if alignment fails, no timed SRT is offered. The route never downloads a model. No application installation or production activation is claimed by this development checkpoint.
+
+The separately registered ACAR-ASR-01 local Cohere Q8 Vulkan run completed on the frozen 200 selected LibriSpeech items: clean S/D/I/N 20/2/3/2349 (98.9357% 1−WER), other 29/3/4/1744 (97.9358% 1−WER), pooled 49/5/7/4093 (98.5097% 1−WER), 200/200 coverage. Recognition wall time 526.223 seconds. Frozen Voice Studio Whisper GPU pooled 1−WER was 97.9233%; paired Cohere-minus-Whisper WER difference was −0.5864 percentage points, with a 2000-draw split-stratified speaker-cluster 95% interval −0.9964 to −0.2258. Exact academic execution and scoring receipts: `eb5f7e32b8a2b09f7090ca5b48ad1a1420e35ebc` and `935ccd65b294d02067a0e530bcc2ed0205cdba15`. These are recognition results from the external Handy CLI, not proof of the new plugin path or physical timing accuracy. The selected subset was previously exposed, so it is not an independent holdout. Private logs and text remain outside this repository.
+
+Focused offline tests pass. Next: qualify the actual plugin path with GPU recognition and CPU alignment on a bounded sample, verify no CPU fallback and valid reviewed SRT, then consider merge and isolated plugin installation under the canonical development workflow. No GPU policy or default engine change.
+
 ## Runtime reporting reconciliation (2026-11-29)
 
 Documentation-only onboarding checkpoint. Academic policy integration `a20f970c8fa078c56664c10b46cafe4a20667f72`. Local finalizer and scheduled recovery qualified. All new authorized experiments require runtime reporting. Voice Studio remains active R&D; its GPU policy is unchanged. No application code, deployment, release or scientific execution changed. Local onboarding and individual runner adoption remain pending verification.
