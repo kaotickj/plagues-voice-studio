@@ -335,3 +335,31 @@ def test_native_windows_access_violation_is_explained():
     assert 'access violation' in oe.native_exit_hint(3221225477).lower()
     assert '0xC0000005' in oe.native_exit_hint(-1073741819)
     assert oe.native_exit_hint(1) == ''
+
+def test_bark_existing_checkpoint_and_history_request(tmp_path):
+    r = sample(tmp_path, 'bark')
+    for name in ('text_2.pt', 'coarse_2.pt', 'fine_2.pt'):
+        (tmp_path / name).touch()
+    prompt = tmp_path / 'authorized.npz'
+    prompt.touch()
+    r.update(voice_path=str(prompt), model_dir=str(tmp_path), text='[laughs] Wait... REALLY?')
+    clean = oe.clean_request(r)
+    assert clean['text'] == r['text']
+    assert clean['model_dir'] == str(tmp_path.resolve())
+    assert clean['voice_path'] == str(prompt.resolve())
+    assert oe.clean_request(clean) == clean
+    with pytest.raises(oe.EngineError, match='history prompt'):
+        oe.clean_request({**r, 'voice_path': str(tmp_path / 'voice.wav')})
+    with pytest.raises(oe.EngineError, match='240'):
+        oe.clean_request({**r, 'text': 'a' * 241})
+    (tmp_path / 'fine_2.pt').unlink()
+    with pytest.raises(oe.EngineError, match='checkpoint|requires'):
+        oe.clean_request(r)
+
+
+def test_bark_registry_preserves_other_engines(tmp_path):
+    reg = oe.EngineRegistry(tmp_path)
+    reg.save({'qwen3': {'python': 'existing-qwen'}, 'bark': {'python': 'existing-bark', 'model_dir': 'existing-models'}})
+    assert reg.read()['qwen3']['python'] == 'existing-qwen'
+    assert reg.read()['bark']['python'] == 'existing-bark'
+    assert reg.read()['bark']['model_dir'] == 'existing-models'
