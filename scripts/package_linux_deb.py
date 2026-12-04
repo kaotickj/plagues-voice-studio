@@ -152,6 +152,11 @@ def package(app: Path, output: Path) -> Path:
         # Archive ownership is root:root without running the builder as root.
         for folder in [stage, *(p for p in stage.rglob('*') if p.is_dir() and not p.is_symlink())]:
             folder.chmod(0o755)
+        # The build may run with umask 077. Staged program files must remain
+        # readable after dpkg changes their ownership to root.
+        for file in (stage / 'usr').rglob('*'):
+            if file.is_file() and not file.is_symlink():
+                file.chmod(0o755 if file.stat().st_mode & 0o111 else 0o644)
         subprocess.run(['dpkg-deb', '--root-owner-group', '--uniform-compression',
                         '-Zxz', '-z6', '--threads-max=2', '--build', str(stage), str(destination)], check=True)
     with destination.open('rb') as stream:

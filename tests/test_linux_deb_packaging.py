@@ -1,3 +1,4 @@
+import os
 """Exercise real Debian metadata, ownership, symlinks and data boundaries."""
 import hashlib
 import importlib.util
@@ -50,7 +51,12 @@ class DebianPackageTests(unittest.TestCase):
     def test_real_deb_payload_and_control(self):
         (self.app / 'library-link').symlink_to(packager.EXECUTABLE)
         output = self.root / 'output'
-        deb = packager.package(self.app, output)
+        (self.app / 'BUILD-INFO.json').chmod(0o600)
+        previous_umask = os.umask(0o077)
+        try:
+            deb = packager.package(self.app, output)
+        finally:
+            os.umask(previous_umask)
         self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', str(deb), 'Architecture'], text=True).strip(), 'amd64')
         control = subprocess.check_output(['dpkg-deb', '-f', str(deb)], text=True)
         self.assertIn('libc6 (>= 2.39)', control)
@@ -63,6 +69,8 @@ class DebianPackageTests(unittest.TestCase):
         with tarfile.open(archive) as bundle:
             members = bundle.getmembers()
             self.assertTrue(all(m.uid == 0 and m.gid == 0 for m in members))
+            self.assertTrue(all(m.mode in {0o644, 0o755} for m in members if m.isfile()))
+            self.assertEqual(bundle.getmember('./usr/share/pixmaps/plagues-voice-studio.png').mode, 0o644)
             names = {m.name.removeprefix('./') for m in members}
             self.assertTrue(all(n == '.' or n.startswith('usr') for n in names))
             base = str(packager.INSTALL_PATH)
