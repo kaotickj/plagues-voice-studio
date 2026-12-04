@@ -15,3 +15,7 @@ The owner suspended the proposed shared GPU controller integration for Voice Stu
 ## Owner clarification: active development, unchanged GPU policy (2026-11-28)
 
 Voice Studio remains active research and development within the audio research program. Only the proposed GPU usage policy change and shared controller retrofit are canceled. Existing GPU policy remains unchanged; voice generation, runtime, model support, performance and other improvements remain valid development objectives. Broadcast Station Handy is the present priority because it is not functioning as expected, whereas Voice Studio is functioning as intended. The preceding stability-first note must not be interpreted as a development freeze or defect-only maintenance rule. No application source, installed runtime or deployment changed in this documentation increment.
+
+## Linux engine integration (2026-12-04)
+
+Preserve the installed Linux lineage, including Speak As and the countdown. Bark Large, MOSS VoiceGenerator, presets and non-destructive effects are additive. Existing model and plugin settings remain available; model browsing does not start a second background job. Packaging and installed acceptance remain separate from source integration. AI assistance: ChatGPT.

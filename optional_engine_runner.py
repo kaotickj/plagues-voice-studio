@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 import sys
 import traceback
+from contextlib import contextmanager, nullcontext
 from uuid import uuid4
 
 
@@ -98,6 +99,18 @@ def probe(engine: str, model_dir: str = '') -> dict:
         elif engine == 'index25':
             from indextts.infer_v2_5 import IndexTTS2  # noqa: F401
             import torch
+        elif engine == 'bark':
+            import torch
+            import numpy  # noqa: F401
+            import soundfile  # noqa: F401
+            if is_transformers_bark(model_dir):
+                bark_transformers_snapshot(model_dir)
+                from transformers import BarkModel, BarkProcessor  # noqa: F401
+                if not torch.cuda.is_available():
+                    raise RuntimeError('The configured PyTorch GPU is unavailable; no CPU fallback.')
+            else:
+                bark_offline_setup(model_dir)
+                from bark import generate_audio, preload_models  # noqa: F401
         elif engine == 'kokoro':
             from kokoro_onnx import Kokoro  # noqa: F401
             import onnxruntime as ort
@@ -229,7 +242,126 @@ def qwen_run(req: dict) -> None:
     stage('WAV saved successfully')
 
 
-def index_run(req: dict) -> None:
+@contextmanager
+def materialized_index_semantic_model(upstream, torch):
+    """Worker-local mitigation for a mapped-storage ROCm transfer stall.
+
+    Copy the semantic model's CPU tensors before upstream moves them to GPU.
+    Never rewrite checkpoints or installed packages. Restore the upstream alias
+    even if model loading fails; preserve weights, dtype and shape.
+    """
+    original = upstream.Wav2Vec2BertModel
+
+    class MaterializedSemanticModel:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            model = original.from_pretrained(*args, **kwargs)
+            stage('Materializing Index semantic weights in CPU memory before GPU transfer')
+
+            def copy_cpu(tensor):
+                if tensor.device.type != 'cpu':
+                    raise RuntimeError('Semantic materialization expected CPU tensors.')
+                return tensor.clone()
+
+            with torch.no_grad():
+                model._apply(copy_cpu)
+            stage('Index semantic CPU materialization finished; transferring to GPU')
+            return model
+
+    upstream.Wav2Vec2BertModel = MaterializedSemanticModel
+    try:
+        yield
+    finally:
+        upstream.Wav2Vec2BertModel = original
+
+
+@contextmanager
+def index_reference_conditioning(synthesizer, seconds, torch):
+    """Shorten only the diffusion prompt, preserving speaker/style embeddings.
+
+    IndexTTS 2.5 builds its speaker and style embeddings from the original
+    reference, then concatenates the diffusion prompt with the generated speech.
+    Its caller later removes the *original* prompt length from the result. Pad
+    the omitted prefix back onto the result so that removal remains correct.
+    The padding is discarded before vocoding, never heard or saved. Keeping this
+    adaptation at the diffusion boundary avoids editing upstream packages or
+    mutating cached reference tensors; cold runs, new voices, and Fast/Full
+    changes all follow exactly the same path.
+    """
+    synthesizer._pvs_reference_seconds = 0
+    synthesizer._pvs_reference_note = ''
+    if seconds == 0:
+        yield
+        return
+    try:
+        import inspect
+        cfm = synthesizer.s2mel.models['cfm']
+        original = cfm.inference
+        params = tuple(inspect.signature(original).parameters)
+        preprocess = synthesizer.cfg.s2mel['preprocess_params']
+        sr = int(preprocess['sr'])
+        hop = int(preprocess['spect_params']['hop_length'])
+        if (params[:6] != ('mu', 'x_lens', 'prompt', 'style', 'f0', 'n_timesteps')
+                or (sr, hop) != (22050, 256)):
+            raise ValueError('unrecognized diffusion interface')
+    except (AttributeError, KeyError, TypeError, ValueError):
+        synthesizer._pvs_reference_note = 'Fast reference unavailable with this Index runtime; using full reference.'
+        stage(synthesizer._pvs_reference_note)
+        yield
+        return
+    max_frames = max(1, int(seconds * sr / hop))
+
+    def inference(mu, x_lens, prompt, style, f0, n_timesteps, **kwargs):
+        full_frames = prompt.shape[-1]
+        # Fail back to upstream unchanged for layouts this adapter has not
+        # qualified. This never changes device, precision or diffusion steps.
+        if (mu.ndim != 3 or prompt.ndim != 3 or mu.shape[0] != 1
+                or prompt.shape[0] != 1 or x_lens.numel() != 1
+                or mu.shape[1] <= full_frames or f0 is not None):
+            synthesizer._pvs_reference_seconds = 0
+            synthesizer._pvs_reference_note = 'Fast reference unavailable for this input layout; using full reference.'
+            stage(synthesizer._pvs_reference_note)
+            return original(mu, x_lens, prompt, style, f0, n_timesteps, **kwargs)
+        frames = min(full_frames, max_frames)
+        synthesizer._pvs_reference_seconds = seconds
+        if frames == full_frames:
+            return original(mu, x_lens, prompt, style, f0, n_timesteps, **kwargs)
+        shortened = torch.cat((mu[:, :frames, :], mu[:, full_frames:, :]), dim=1)
+        result = original(shortened, x_lens - (full_frames - frames),
+                          prompt[:, :, :frames], style, f0, n_timesteps, **kwargs)
+        if result.ndim != 3 or result.shape[-1] != shortened.shape[1]:
+            raise RuntimeError('IndexTTS returned an unsupported diffusion output shape. Choose Full reference.')
+        prefix = result.new_zeros((*result.shape[:-1], full_frames - frames))
+        return torch.cat((prefix, result), dim=-1)
+
+    cfm.inference = inference
+    try:
+        stage(f'Using up to {seconds:g}s diffusion reference; original speaker identity preserved')
+        yield
+    finally:
+        cfm.inference = original
+
+
+def refresh_index_reference(synthesizer, path):
+    """Invalidate filename-based upstream caches when a reference is replaced."""
+    reference = Path(path).resolve()
+    try:
+        stat = reference.stat()
+        identity = (str(reference), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except OSError:
+        identity = (str(reference), None)
+    previous = getattr(synthesizer, '_pvs_reference_identity', None)
+    if previous is not None and previous != identity:
+        for name in ('cache_spk_cond', 'cache_s2mel_style', 'cache_s2mel_prompt',
+                     'cache_spk_audio_prompt', 'cache_mel'):
+            setattr(synthesizer, name, None)
+    synthesizer._pvs_reference_identity = identity
+
+
+def index_run(req: dict, synthesizer=None):
+    reference_seconds = req.get('reference_seconds', 0)
+    if type(reference_seconds) not in (int, float) or reference_seconds not in (0, 5):
+        raise ValueError('Choose a 5-second fast reference or the full original reference.')
     stage('Importing IndexTTS and PyTorch')
     import torch
     device = _device(req.get('device', 'cpu'), torch)
@@ -245,19 +377,25 @@ def index_run(req: dict) -> None:
     stage(f'IndexTTS runtime: Python {sys.version.split()[0]}, '
           f'PyTorch {torch.__version__}, device {device}, '
           f'CPU inference threads {torch.get_num_threads()}')
-    stage('Loading IndexTTS model and checkpoints (conservative backend)')
-    synthesizer = IndexTTS2(
-        cfg_path=str(checkpoints / 'config.yaml'),
-        model_dir=str(checkpoints),
-        device=device,
-        use_bf16=device.startswith('cuda'),
-        use_cuda_kernel=False,
-        use_deepspeed=False,
-        use_accel=False,
-        use_torch_compile=False,
-        use_qwen_emo=False,
-    )
-    stage('IndexTTS model initialization finished')
+    if synthesizer is None:
+        stage('Loading IndexTTS model and checkpoints (conservative backend)')
+        mitigation = nullcontext()
+        if (device.startswith('cuda')
+                and getattr(getattr(torch, 'version', None), 'hip', None)):
+            mitigation = materialized_index_semantic_model(sys.modules['indextts.infer_v2_5'], torch)
+        with mitigation:
+            synthesizer = IndexTTS2(
+                cfg_path=str(checkpoints / 'config.yaml'),
+                model_dir=str(checkpoints),
+                device=device,
+                use_bf16=device.startswith('cuda'),
+                use_cuda_kernel=False,
+                use_deepspeed=False,
+                use_accel=False,
+                use_torch_compile=False,
+                use_qwen_emo=False,
+            )
+        stage('IndexTTS model initialization finished')
     options = {
         'spk_audio_prompt': req['voice_path'], 'text': req['text'],
         'lang': req['language'], 'output_path': req['output_path'],
@@ -265,11 +403,24 @@ def index_run(req: dict) -> None:
     }
     emotion = req.get('emotion', 'neutral')
     emotions = ['happy', 'angry', 'sad', 'afraid', 'disgusted', 'melancholic', 'surprised', 'calm']
-    if emotion in emotions:
+    emotion_audio = req.get('emotion_audio_path')
+    if emotion_audio:
+        if not Path(emotion_audio).is_file():
+            raise ValueError('Emotion-reference recording is missing.')
+        # The UI may overwrite the same recording path between requests.
+        # Index caches by filename, so force fresh emotion conditioning.
+        synthesizer.cache_emo_cond = None
+        synthesizer.cache_emo_audio_prompt = None
+        options['emo_audio_prompt'] = str(emotion_audio)
+        options['emo_alpha'] = 1.0
+    elif emotion in emotions:
         options['emo_vector'] = [0.8 if item == emotion else 0.0 for item in emotions]
+    refresh_index_reference(synthesizer, req['voice_path'])
     stage('Generating IndexTTS speech')
-    synthesizer.infer(**options)
+    with index_reference_conditioning(synthesizer, reference_seconds, torch):
+        synthesizer.infer(**options)
     stage('IndexTTS WAV saved successfully')
+    return synthesizer
 
 
 def kokoro_run(req: dict) -> dict:
@@ -338,13 +489,187 @@ def kokoro_run(req: dict) -> dict:
             'onnxruntime': ort.__version__, 'model_path': str(model), 'profile': profile}
 
 
+def bark_offline_setup(directory: str):
+    """Use the installed native Suno Bark runtime and existing Large weights.
+
+    Offline flags and a torch-hub download guard are confined to this child.
+    No dependency installation, cache copying, or implicit model acquisition.
+    """
+    if not directory.strip():
+        raise RuntimeError('Select an existing Bark Large checkpoint folder.')
+    folder = Path(directory).expanduser().resolve()
+    if not all((folder / name).is_file() for name in
+               ('text_2.pt', 'coarse_2.pt', 'fine_2.pt')):
+        raise RuntimeError('Bark Large checkpoint files are missing.')
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    os.environ['SUNO_USE_SMALL_MODELS'] = 'False'
+    import torch
+    import bark.generation as generation
+    generation.CACHE_DIR = str(folder)
+    generation.USE_SMALL_MODELS = False
+
+    def no_download(*args, **kwargs):
+        raise RuntimeError('Missing cached Bark dependency (e.g. EnCodec or tokenizer). No automatic downloads.')
+
+    generation._download = no_download
+    torch.hub.download_url_to_file = no_download
+    return generation
+
+
+def bark_history_prompt(path: str):
+    """Read bounded numeric NPZ arrays only; never deserialize a pickle."""
+    import numpy as np
+    import zipfile
+    source = Path(path)
+    keys = ('semantic_prompt', 'coarse_prompt', 'fine_prompt')
+    if source.suffix.lower() != '.npz' or source.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError('Choose a Bark NPZ history prompt below 4 MiB.')
+    with zipfile.ZipFile(source) as archive:
+        entries = archive.infolist()
+        if (len(entries) != 3 or {entry.filename for entry in entries} !=
+                {key + '.npy' for key in keys} or
+                sum(entry.file_size for entry in entries) > 4 * 1024 * 1024):
+            raise ValueError('Invalid or oversized Bark history prompt archive.')
+    with np.load(source, allow_pickle=False) as pack:
+        result = {key: pack[key] for key in keys}
+    semantic, coarse, fine = (result[key] for key in keys)
+    for array, rows, limit in ((semantic, None, 10000), (coarse, 2, 1024), (fine, 8, 1024)):
+        if (array.dtype.kind not in 'iu' or not array.size or
+                (array.ndim != 1 if rows is None else
+                 array.ndim != 2 or array.shape[0] != rows) or
+                array.min() < 0 or array.max() >= limit):
+            raise ValueError('Bark history prompt contains invalid token shapes or ranges.')
+    if coarse.shape[1] != fine.shape[1] or not np.array_equal(coarse, fine[:2]):
+        raise ValueError('Bark coarse and fine history codebooks do not match.')
+    if abs(coarse.shape[1] / semantic.size - 75 / 49.9) > 0.03:
+        raise ValueError('Bark semantic and acoustic history lengths are inconsistent.')
+    return result
+
+
+BARK_SNAPSHOT_REV = '70a8a7d34168586dc5d028fa9666aceade177992'
+BARK_MANIFEST_SHA = 'a04a28ec278c0ebaf6e7fe014b6843b00cc545e41b1dd8bc4c62e8d430e5512c'
+
+
+def is_transformers_bark(directory):
+    return bool(directory) and (Path(directory)/'pytorch_model.bin').is_file()
+
+
+def bark_transformers_snapshot(directory):
+    import hashlib
+    p=Path(directory).resolve(strict=True)
+    m=p/'source-manifest.json'
+    raw=m.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=BARK_MANIFEST_SHA:
+        raise ValueError('Choose the qualified offline Bark Large snapshot and trusted manifest.')
+    manifest=json.loads(raw)
+    if manifest.get('revision')!=BARK_SNAPSHOT_REV:
+        raise ValueError('Unexpected Bark model revision.')
+    for name,content in manifest['files'].items():
+        if Path(name).name!=name:
+            raise ValueError('Invalid Bark snapshot manifest.')
+        with (p/name).open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=content['sha256']:
+                raise ValueError('Bark snapshot does not match the pinned offline model.')
+    return p
+
+
+def bark_transformers_run(req, history, plan_narration, assemble):
+    import numpy as np
+    import torch
+    import transformers
+    from transformers import BarkModel,BarkProcessor
+    if req.get('device')!='cuda' or not torch.cuda.is_available():
+        raise RuntimeError('This Bark snapshot requires explicit CUDA or ROCm GPU placement; no CPU fallback.')
+    if not torch.__version__.startswith('2.10.0') or transformers.__version__!='4.57.3':
+        raise RuntimeError('Select the qualified Torch 2.10.0 and Transformers 4.57.3 Bark runtime.')
+    os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',TORCH_FORCE_WEIGHTS_ONLY_LOAD='1')
+    if not Path(req['model_dir']).is_dir():
+        raise ValueError('Bark snapshot folder missing.')
+    stage('Verifying the pinned offline Bark Large files')
+    snapshot=bark_transformers_snapshot(req['model_dir'])
+    processor=BarkProcessor.from_pretrained(str(snapshot),local_files_only=True,speaker_embeddings_dict_path=None)
+    steps=plan_narration(req['text'],processor.tokenizer)
+    # Check all text spans before loading the model, not after partially publishing.
+    planned=[]
+    for step in steps:
+        if step.kind!='speech':continue
+        ids=processor.tokenizer.encode(step.text,add_special_tokens=False,truncation=False)
+        encoded=processor(step.text,voice_preset=history,return_tensors='pt')
+        speaker=encoded.pop('history_prompt')
+        if not 0<len(ids)<=256 or encoded.input_ids.shape!=(1,256) or encoded.input_ids[0][encoded.attention_mask[0].bool()].tolist()!=ids:
+            raise ValueError('Bark processor truncated or changed the planned text.')
+        if set(speaker)!=set(history) or any(not np.array_equal(speaker[k].numpy(),v) for k,v in history.items()):
+            raise ValueError('Bark processor changed the selected history.')
+        planned.append((step.text,encoded,speaker))
+    device=torch.device('cuda:0')
+    stage('Loading Bark Large on the selected GPU')
+    model=BarkModel.from_pretrained(str(snapshot),local_files_only=True,use_safetensors=False,
+                                   weights_only=True,dtype=torch.float32).to(device).eval()
+    params=list(model.parameters())
+    if not params or not all(p.device==device for p in params) or model.generation_config.sample_rate!=24000:
+        raise RuntimeError('Bark GPU placement or sample rate could not be verified.')
+    source=iter(planned)
+    def generate(text):
+        expected,encoded,speaker=next(source)
+        if text!=expected:raise ValueError('Bark narration plan changed.')
+        kwargs=dict(encoded.to(device))
+        kwargs['history_prompt']={k:v.to(device=device,dtype=torch.long) for k,v in speaker.items()}
+        with torch.inference_mode():
+            audio=model.generate(**kwargs,semantic_temperature=.7,coarse_temperature=.7,fine_temperature=.5)
+        if audio.device!=device or audio.ndim!=2 or audio.shape[0]!=1:
+            raise RuntimeError('Bark audio placement or shape did not match the GPU request.')
+        data=audio[0].detach().cpu().numpy()
+        if not data.size or not np.isfinite(data).all():raise RuntimeError('Bark returned invalid audio.')
+        return data
+    with open(req['output_path'],'xb') as output:
+        assemble(output,steps,24000,generate,stage)
+    return {'backend':'transformers.BarkModel','device':str(device),'model_revision':BARK_SNAPSHOT_REV,
+            'sample_rate':24000,'speech_segments':len(planned),'history_format':'npz','torch':torch.__version__}
+
+
+def bark_run(req: dict) -> dict:
+    # The optional interpreter runs with -I. Use the same owned sources
+    # shipped for isolated children by ChatterboxStudio.spec.
+    base = Path(__file__).resolve().parent
+    sources = base / 'rocm_source'
+    sys.path.insert(0, str(sources if sources.is_dir() else base / 'src'))
+    from chatterbox_studio.bark_planning import plan_bark_narration
+    from chatterbox_studio.audio_assembly import write_narration_wav
+    history = bark_history_prompt(req['voice_path'])
+    if is_transformers_bark(req['model_dir']):
+        return bark_transformers_run(req,history,plan_bark_narration,write_narration_wav)
+    generation = bark_offline_setup(req['model_dir'])
+    import torch
+    from bark import SAMPLE_RATE, generate_audio, preload_models
+    device = _device(req.get('device', 'cpu'), torch)
+    use_gpu = device.startswith('cuda')
+    stage('Loading existing Bark Large checkpoints; offline only')
+    preload_models(text_use_gpu=use_gpu, coarse_use_gpu=use_gpu,
+                   fine_use_gpu=use_gpu, codec_use_gpu=use_gpu,
+                   text_use_small=False, coarse_use_small=False, fine_use_small=False)
+    tokenizer = generation.models['text']['tokenizer']
+    steps = plan_bark_narration(req['text'], tokenizer)
+
+    def generate(chunk):
+        return generate_audio(chunk, history_prompt=history, silent=True)
+
+    with open(req['output_path'], 'xb') as output:
+        write_narration_wav(output, steps, SAMPLE_RATE, generate, stage)
+    stage('Bark WAV saved')
+    return {'backend': 'native-suno-bark', 'device': device,
+            'sample_rate': SAMPLE_RATE, 'checkpoint_dir': str(generation.CACHE_DIR),
+            'speech_segments': sum(step.kind == 'speech' for step in steps),
+            'history_format': 'npz', 'torch': torch.__version__}
+
+
 def main(argv: list[str]) -> int:
     if len(argv) in (3, 4) and argv[1] == '--probe':
         result = probe(argv[2], argv[3] if len(argv) == 4 else '')
         print(json.dumps(result))
         return 0 if result.get('ready') else 1
     if len(argv) != 4 or argv[1] != '--run':
-        print('Usage: optional_engine_runner.py --probe <qwen3|index25|kokoro> [model-folder] OR --run request.json result.json', file=sys.stderr)
+        print('Usage: optional_engine_runner.py --probe <qwen3|index25|kokoro|bark> [model-folder] OR --run request.json result.json', file=sys.stderr)
         return 2
     request_path, response_path = Path(argv[2]), Path(argv[3])
     try:
@@ -356,6 +681,8 @@ def main(argv: list[str]) -> int:
             index_run(req)
         elif req['engine'] == 'kokoro':
             runtime = kokoro_run(req)
+        elif req['engine'] == 'bark':
+            runtime = bark_run(req)
         else:
             raise ValueError('Unknown engine')
         result = {'ok': True, 'runtime': runtime}

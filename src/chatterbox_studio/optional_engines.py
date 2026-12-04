@@ -32,6 +32,15 @@ ENGINES = {
         'languages': ('EN', 'ES', 'JA', 'ZH', 'AR'),
         'link': 'https://github.com/index-tts/index-tts',
     },
+    'bark': {
+        'label': 'Bark Large (expressive; experimental)',
+        'models': ('suno/bark-large',),
+        'languages': ('English',),
+        'link': 'https://github.com/suno-ai/bark',
+    },
+    'moss': {'label': 'MOSS VoiceGenerator (voice design; experimental)',
+             'models': ('OpenMOSS-Team/MOSS-VoiceGenerator',), 'languages': ('English', 'Chinese'),
+             'link': 'https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator'},
     'kokoro': {
         'label': 'Kokoro',
         'models': ('Kokoro-82M/v1.0-INT8',),
@@ -58,6 +67,19 @@ def kokoro_model_files(directory: str) -> tuple[Path, Path]:
         raise EngineError('Kokoro needs kokoro-v1.0.int8.onnx and voices-v1.0.bin in its model folder. '
                           'Run scripts/setup_kokoro_windows.ps1 -DownloadModels or choose an existing folder.')
     return model, voices
+
+
+def bark_model_files(directory: str) -> tuple[Path, ...]:
+    if not directory.strip():
+        raise EngineError('Select the existing Bark Large checkpoint folder; no downloads are performed.')
+    folder = Path(directory).expanduser()
+    files = tuple(folder / name for name in ('text_2.pt', 'coarse_2.pt', 'fine_2.pt'))
+    hf = ('source-manifest.json','config.json','generation_config.json','tokenizer.json','pytorch_model.bin')
+    if all((folder / f).is_file() for f in hf):
+        return tuple(folder / f for f in hf)
+    if not all(p.is_file() for p in files):
+        raise EngineError('Use the qualified offline Bark Transformers snapshot, or native Bark. Native Bark requires text_2.pt, coarse_2.pt and fine_2.pt in the selected folder.')
+    return files
 
 
 class EngineError(RuntimeError):
@@ -111,6 +133,8 @@ def check_configuration(engine: str, python_exe: str, repo: str = '', model_dir:
                                   '<repository>/checkpoints/config.yaml or the configured shared model directory.')
     if engine == 'kokoro':
         kokoro_model_files(model_dir)
+    if engine == 'bark':
+        bark_model_files(model_dir)
     if not runtime_script_path().is_file():
         raise EngineError('Optional engine runner missing from the application package.')
 
@@ -123,7 +147,9 @@ def clean_request(request: dict) -> dict:
     # The isolated runner receives only the explicitly prepared render input.
     original_text = str(request.get('original_text', request.get('text', '')))
     text = original_text
-    if not 1 <= len(text.strip()) <= 5000:
+    if not text.strip():
+        raise EngineError('Provide text for generation.')
+    if engine != 'bark' and len(text.strip()) > 5000:
         raise EngineError('Provide 1–5,000 characters of text per optional-engine generation.')
     model = str(request.get('model', ''))
     if model not in ENGINES[engine]['models']:
@@ -132,12 +158,30 @@ def clean_request(request: dict) -> dict:
     if language not in ENGINES[engine]['languages']:
         raise EngineError('Unsupported language for selected engine')
     text = prepare_render_text(original_text, language)
-    if len(text) > 5000:
+    if engine != 'bark' and len(text) > 5000:
         raise EngineError('Prepared text exceeds 5,000 characters; split it into smaller passages.')
     ref_path = Path(str(request.get('voice_path', ''))).expanduser()
     preset = str(request.get('preset_voice', ''))
     model_dir = str(request.get('model_dir', ''))
-    if engine == 'kokoro':
+    if engine == 'bark':
+        if not ref_path.is_file() or ref_path.suffix.lower() != '.npz':
+            raise EngineError('Choose an existing Bark history prompt (.npz), not a WAV reference.')
+        bark_model_files(model_dir)
+    elif engine == 'moss':
+        design=str(request.get('voice_design','')).strip()
+        seed=str(request.get('moss_seed','1234')).strip()
+        if not 1<=len(design)<=600 or not design.isprintable():
+            raise EngineError('Describe the voice in one line (up to 600 characters). MOSS does not clone a reference.')
+        if not seed.isascii() or not seed.isdecimal() or len(seed)>10 or int(seed)>2147483647:
+            raise EngineError('Choose a MOSS seed from 0 through 2147483647.')
+        if len(text)>1000 or text.lstrip().startswith('-'):
+            raise EngineError('Use up to 1,000 prepared characters per MOSS passage, without a leading option marker.')
+        from .moss_voicegen import config
+        try:
+            config(str(request.get('moss_executable','')),model_dir)
+        except (ValueError,OSError) as exc:
+            raise EngineError(str(exc)) from exc
+    elif engine == 'kokoro':
         if preset not in KOKORO_VOICES:
             raise EngineError('Select a supported Kokoro preset voice.')
         if language != KOKORO_VOICES[preset][1]:
@@ -158,8 +202,12 @@ def clean_request(request: dict) -> dict:
         raise EngineError('Speed must be from 0.5 to 2.0.')
     device = str(request.get('device', 'cpu'))
     backend = str(request.get('backend', 'python'))
-    if backend not in ('python', 'native_vulkan'):
+    if backend not in ('python', 'native_vulkan', 'moss_vulkan'):
         raise EngineError('Choose Python or Native Vulkan explicitly.')
+    if engine == 'moss' and (backend != 'moss_vulkan' or device != 'vulkan' or speed != 1.0):
+        raise EngineError('MOSS uses the explicit Vulkan GPU and native speaking speed; no CPU fallback.')
+    if engine != 'moss' and backend == 'moss_vulkan':
+        raise EngineError('The MOSS Vulkan backend is only available for MOSS VoiceGenerator.')
     if device not in ('cpu', 'auto', 'cuda', 'directml', 'vulkan'):
         raise EngineError('Invalid processing device.')
     if backend == 'python' and device == 'vulkan':
@@ -173,6 +221,9 @@ def clean_request(request: dict) -> dict:
                                       'ref_text': str(request.get('ref_text', ''))})
         except NativeVulkanError as exc:
             raise EngineError(str(exc)) from exc
+    if engine == 'bark':
+        if backend != 'python' or speed != 1.0:
+            raise EngineError('Bark uses its isolated Python runtime and native speaking speed.')
     if engine == 'kokoro' and device == 'cuda':
         raise EngineError('Kokoro uses CPU, Auto or DirectML GPU. Select DirectML for Radeon.')
     if engine != 'kokoro' and device == 'directml':
@@ -180,7 +231,8 @@ def clean_request(request: dict) -> dict:
     return {
         'engine': engine, 'model': model, 'text': text, 'language': language,
         'original_text': original_text, 'prepared_text': text,
-        'voice_path': '' if engine == 'kokoro' else str(ref_path.resolve()), 'output_path': str(out_path.absolute()),
+        **({'voice_design': design, 'moss_seed':seed, 'moss_executable':str(request.get('moss_executable',''))} if engine=='moss' else {}),
+        'voice_path': '' if engine in ('kokoro','moss') else str(ref_path.resolve()), 'output_path': str(out_path.absolute()),
         'ref_text': str(request.get('ref_text', ''))[:4000],
         'emotion': str(request.get('emotion', 'neutral')),
         'speed': speed, 'device': device, 'backend': backend,
@@ -188,7 +240,7 @@ def clean_request(request: dict) -> dict:
            ('native_executable', 'native_sha256', 'native_model_dir', 'native_gpu_lock')},
         'repo': str(request.get('repo', '')),
         'preset_voice': preset if engine == 'kokoro' else '',
-        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine == 'kokoro' else '',
+        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine in ('kokoro', 'bark', 'moss') else '',
         'profile': bool(request.get('profile', False)) if engine == 'kokoro' else False,
     }
 
@@ -219,6 +271,8 @@ class EngineRegistry:
         suffix = 'Scripts/python.exe' if sys.platform == 'win32' else 'bin/python'
         runtimes = [folder / 'kokoro-directml' / suffix, folder / 'kokoro-onnx' / suffix]
         python = next((p for p in runtimes if p.is_file()), runtimes[-1])
+        defaults['moss'] = {'python': '', 'model_dir': '', 'exe':'', 'backend':'moss_vulkan'}
+        defaults['bark'] = {'python': '', 'model_dir': '', 'backend': 'python'}
         defaults['kokoro'] = {'python': str(python) if python.is_file() else '',
                               'model_dir': str(root() / 'models' / 'speech' / 'kokoro')}
         if not self.path.is_file():
@@ -465,6 +519,11 @@ def execute_probe(engine: str, python_exe: str, repo: str = '', timeout: int = 1
                   diagnostic_dir: Path | None = None, model_dir: str = '',
                   backend: str = 'python', native_settings: dict | None = None,
                   model: str = '') -> dict:
+    if engine == 'moss':
+        from .moss_voicegen import config
+        try:config((native_settings or {}).get('moss_executable',''),model_dir,deep=True)
+        except (OSError,ValueError) as exc:raise EngineError(str(exc)) from exc
+        return {'ready':True,'backend':'moss_vulkan','status':'Reviewed CLI and GGUF match; this probe did not run inference.'}
     if backend == 'native_vulkan':
         from .native_vulkan import validate_native_configuration, native_generation_blocker, NativeVulkanError
         if cancelled is not None and cancelled.is_set():
@@ -482,7 +541,7 @@ def execute_probe(engine: str, python_exe: str, repo: str = '', timeout: int = 1
         raise EngineCancelled('Cancelled')
     kwargs = {'cwd': str(Path(repo).resolve())} if engine == 'index25' else {}
     command = [python_exe, '-I', '-u', '-X', 'faulthandler', str(runtime_script_path()), '--probe', engine]
-    if engine == 'kokoro':
+    if engine in ('kokoro', 'bark'):
         command.append(model_dir)
     with tempfile.TemporaryDirectory(prefix='pvs-probe-') as temp:
         logfile = (_diagnostic_path(engine + '-probe', diagnostic_dir)
@@ -522,6 +581,12 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
     """Single-shot optional engine, live diagnostics and controlled cancellation."""
     request = clean_request(request)
     engine = request['engine']
+    if engine == 'moss':
+        from .moss_voicegen import execute
+        from .native_vulkan import NativeVulkanCancelled,NativeVulkanError
+        try:return execute(request,cancelled,log,timeout_seconds,diagnostic_dir)
+        except NativeVulkanCancelled as exc:raise EngineCancelled(str(exc)) from exc
+        except (OSError,ValueError,NativeVulkanError) as exc:raise EngineError(str(exc)) from exc
     if request['backend'] == 'native_vulkan':
         from .native_vulkan import execute_native_generation, NativeVulkanError, NativeVulkanCancelled
         start = time.monotonic()
@@ -538,12 +603,16 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
     output.parent.mkdir(parents=True, exist_ok=True)
     if cancelled is not None and cancelled.is_set():
         raise EngineCancelled('Cancelled')
-    with tempfile.TemporaryDirectory(prefix='pvs-engine-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='pvs-engine-',
+                                     dir=output.parent if engine == 'bark' else None) as temporary:
         root = Path(temporary)
         source, response = root / 'request.json', root / 'result.json'
         logfile = (_diagnostic_path(engine + '-generate', diagnostic_dir)
                    if diagnostic_dir is not None else root / 'process.log')
-        source.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
+        runner_request = request
+        if engine == 'bark':
+            runner_request = {**request, 'output_path': str(root / 'narration.wav')}
+        source.write_text(json.dumps(runner_request, ensure_ascii=False), encoding='utf-8')
         command = [python_exe, '-I', '-u', '-X', 'faulthandler', str(runtime_script_path()), '--run', str(source), str(response)]
         kwargs = {'cwd': str(Path(request['repo']).resolve())} if engine == 'index25' else {}
         start = time.monotonic()
@@ -572,8 +641,13 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
         if not result.get('ok'):
             raise EngineError(str(result.get('error', 'Unknown engine error')) +
                               '\n' + detail[-1000:] + f'\nLog: {logfile}')
-        if not output.is_file() or output.stat().st_size < 44:
+        rendered = Path(runner_request['output_path'])
+        if not rendered.is_file() or rendered.stat().st_size < 44:
             raise EngineError('Engine returned success but did not create a valid-sized WAV file.')
+        if engine == 'bark':
+            if cancelled is not None and cancelled.is_set():
+                raise EngineCancelled('Cancelled')
+            os.link(rendered, output)  # Publish the completed WAV without overwriting a raced export.
         atomic_json_write(output.with_suffix('.json'), {
             'engine': engine, 'model': request['model'], 'language': request['language'],
             'text': request['original_text'],

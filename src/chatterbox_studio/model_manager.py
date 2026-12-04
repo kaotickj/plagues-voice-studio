@@ -208,7 +208,7 @@ class ModelManager(QWidget):
         self.download.setEnabled(False)
         self.check.setEnabled(False)
         self.refresh_button.setEnabled(False)
-        self.model.setEnabled(False)
+        # The worker already owns the captured model key. Keep browsing enabled.
         self.stop_button.setEnabled(True)
         self.progress.setRange(0, 0)
         self.progress.setFormat('Working...')

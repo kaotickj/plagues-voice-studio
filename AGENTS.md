@@ -36,3 +36,8 @@ Voice Studio remains an active application research and development project and 
 Only the proposed change to Voice Studio's GPU usage policy is canceled. Preserve its existing GPU usage, scheduling and coordination policy and native protections. Do not retrofit the shared GPU thermal controller or impose new GPU policy controls or performance restrictions as part of the current initiative. This exclusion does not prohibit improvements to the application's implementation, including its inference and runtime architecture, under its unchanged GPU usage policy. A future GPU policy change requires explicit owner direction.
 
 The earlier Voice Studio-specific controller mandate and the overbroad stability-first development restrictions are superseded. Do not infer a development freeze or a requirement that an application be broken before it can be improved. Preserve historical evidence and existing work; normal branch, security, reporting, qualification and release boundaries remain in force.
+
+## Bark narration implementation
+
+
+Voice Engines runs Bark in an isolated interpreter. Keep tokenizer preflight in that child so it uses the tokenizer from the loaded Bark text model. Source runs use src/ and frozen builds ship the same owned modules in rocm_source/. Bark and Chatterbox share the narration planner and streaming PCM writer. Preserve the speech and pause sequence, native cues, and exclusive publication of completed Bark exports when changing either path.

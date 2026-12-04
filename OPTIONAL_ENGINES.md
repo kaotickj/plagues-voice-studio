@@ -207,3 +207,13 @@ support is implied for those engines.
 IndexTTS and Qwen3 can compete with a running language-model writer for memory and Windows paging resources. A previous `0xC0000005` IndexTTS crash was resolved on the creator's machine after DJ Writer was closed. If generation becomes unstable, finish one AI workload before starting another. This is a practical resource workaround, not a diagnosis for every Windows access violation.
 
 **Compatibility paths:** Existing v0.3 storage and runtime paths include `Experimental` in their names. They are retained unchanged to avoid breaking installed interpreters, checkpoints, model caches, voices and settings. The public engine status is supported; the identifier is historical.
+
+## Bark and MOSS VoiceGenerator (optional development engines)
+
+Open **Voice Engines**. Bark uses a separately configured isolated Python runtime (the reviewed local Transformers Bark Large snapshot or native Bark checkpoints) and an existing compatible Bark NPZ history prompt. The new Transformers path requires explicit GPU placement. MOSS VoiceGenerator uses the separately selected reviewed audio.cpp Vulkan executable and existing MOSS VoiceGenerator GGUF. Enter the lines to speak in the script box and the voice character in the MOSS description field. MOSS does not use a reference recording; a seed is not a voice identity guarantee. **Test engine** checks configured assets without generating speech. Use short test scripts and listen before longer work. Nothing is fetched or installed automatically.
+
+### Voice design presets and effect copies
+
+In **Voice Engines → MOSS VoiceGenerator**, choose one of eight starting points in **MOSS voice preset**, or use **Custom voice**. Each preset has an explicit Male or Female label and fills the editable description and seed. Editing either value returns the selector to Custom; your edits are not overwritten. These are requested voice characteristics, not guaranteed speaker identities. Audition each take before using it in a long project. See the [MOSS VoiceGenerator model card](https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator) for model behavior.
+
+To apply an effect, select a generated WAV in **Recordings and comparison**, choose **Robotic Radio** or **Demonic Double**, set the strength, and click **Save effect copy**. Effects do not generate or rerender speech. A separate WAV is saved beside the original with a provenance receipt; the original and any previous copies remain unchanged. Effects accept up to two minutes of uncompressed 16-bit mono or stereo WAV at 8–48 kHz. They preserve sample rate, channel count, and frame count.
