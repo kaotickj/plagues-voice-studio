@@ -574,7 +574,7 @@ def bark_transformers_snapshot(directory):
     return p
 
 
-def bark_transformers_run(req, history, plan_narration, assemble):
+def bark_transformers_run(req, history, plan_narration, assemble, trim_edge_silence):
     import numpy as np
     import torch
     import transformers
@@ -610,7 +610,9 @@ def bark_transformers_run(req, history, plan_narration, assemble):
     if not params or not all(p.device==device for p in params) or model.generation_config.sample_rate!=24000:
         raise RuntimeError('Bark GPU placement or sample rate could not be verified.')
     source=iter(planned)
+    trimmed_frames=0
     def generate(text):
+        nonlocal trimmed_frames
         expected,encoded,speaker=next(source)
         if text!=expected:raise ValueError('Bark narration plan changed.')
         kwargs=dict(encoded.to(device))
@@ -621,11 +623,13 @@ def bark_transformers_run(req, history, plan_narration, assemble):
             raise RuntimeError('Bark audio placement or shape did not match the GPU request.')
         data=audio[0].detach().cpu().numpy()
         if not data.size or not np.isfinite(data).all():raise RuntimeError('Bark returned invalid audio.')
-        return data
+        trimmed = trim_edge_silence(data, 24000)
+        trimmed_frames += data.size - trimmed.size
+        return trimmed
     with open(req['output_path'],'xb') as output:
         assemble(output,steps,24000,generate,stage)
     return {'backend':'transformers.BarkModel','device':str(device),'model_revision':BARK_SNAPSHOT_REV,
-            'sample_rate':24000,'speech_segments':len(planned),'history_format':'npz','torch':torch.__version__}
+            'sample_rate':24000,'speech_segments':len(planned),'edge_silence_removed_frames':trimmed_frames,'history_format':'npz','torch':torch.__version__}
 
 
 def bark_run(req: dict) -> dict:
@@ -635,10 +639,10 @@ def bark_run(req: dict) -> dict:
     sources = base / 'rocm_source'
     sys.path.insert(0, str(sources if sources.is_dir() else base / 'src'))
     from chatterbox_studio.bark_planning import plan_bark_narration
-    from chatterbox_studio.audio_assembly import write_narration_wav
+    from chatterbox_studio.audio_assembly import trim_generated_edge_silence, write_narration_wav
     history = bark_history_prompt(req['voice_path'])
     if is_transformers_bark(req['model_dir']):
-        return bark_transformers_run(req,history,plan_bark_narration,write_narration_wav)
+        return bark_transformers_run(req,history,plan_bark_narration,write_narration_wav,trim_generated_edge_silence)
     generation = bark_offline_setup(req['model_dir'])
     import torch
     from bark import SAMPLE_RATE, generate_audio, preload_models
@@ -651,8 +655,13 @@ def bark_run(req: dict) -> dict:
     tokenizer = generation.models['text']['tokenizer']
     steps = plan_bark_narration(req['text'], tokenizer)
 
+    trimmed_frames = 0
     def generate(chunk):
-        return generate_audio(chunk, history_prompt=history, silent=True)
+        nonlocal trimmed_frames
+        audio = generate_audio(chunk, history_prompt=history, silent=True)
+        trimmed = trim_generated_edge_silence(audio, SAMPLE_RATE)
+        trimmed_frames += audio.size - trimmed.size
+        return trimmed
 
     with open(req['output_path'], 'xb') as output:
         write_narration_wav(output, steps, SAMPLE_RATE, generate, stage)
@@ -660,6 +669,7 @@ def bark_run(req: dict) -> dict:
     return {'backend': 'native-suno-bark', 'device': device,
             'sample_rate': SAMPLE_RATE, 'checkpoint_dir': str(generation.CACHE_DIR),
             'speech_segments': sum(step.kind == 'speech' for step in steps),
+            'edge_silence_removed_frames': trimmed_frames,
             'history_format': 'npz', 'torch': torch.__version__}
 
 

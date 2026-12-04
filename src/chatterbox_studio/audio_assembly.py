@@ -65,3 +65,35 @@ def write_narration_wav(destination, steps, sample_rate, generate, report, *,
                 progress(index, total)
             if cancelled and cancelled():
                 raise GenerationCancelled()
+
+
+def trim_generated_edge_silence(audio: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Cap excessive near-silent edge padding; never edit an interior pause.
+
+    Only contiguous full 10 ms windows entirely at or below -48 dBFS count.
+    Trim an edge only after 500 ms of such padding, retaining 160 ms. An
+    entirely quiet take is left intact for diagnosis rather than discarded.
+    Run on raw engine audio, not the assembled script with authored pauses.
+    """
+    if audio.ndim != 1 or not np.isfinite(audio).all():
+        return audio  # Let the normal engine validation reject malformed output.
+    width = max(1, round(sample_rate * .01))
+    count = len(audio) // width
+    if count < 50:
+        return audio
+    threshold = 10 ** (-48 / 20)
+
+    def quiet_blocks(samples):
+        peaks = np.max(np.abs(samples[:count * width].reshape(count, width)), axis=1)
+        energetic = np.flatnonzero(peaks > threshold)
+        return int(energetic[0]) if energetic.size else count
+
+    front = quiet_blocks(audio)
+    back = quiet_blocks(audio[::-1])
+    if front == count or back == count:
+        return audio
+    threshold_frames = round(sample_rate * .5)
+    retained = round(sample_rate * .16)
+    left = front * width - retained if front * width >= threshold_frames else 0
+    right = back * width - retained if back * width >= threshold_frames else 0
+    return audio[left:len(audio) - right]

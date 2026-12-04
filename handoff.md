@@ -19,3 +19,19 @@ Voice Studio remains active research and development within the audio research p
 ## Linux engine integration (2026-12-04)
 
 Preserve the installed Linux lineage, including Speak As and the countdown. Bark Large, MOSS VoiceGenerator, presets and non-destructive effects are additive. Existing model and plugin settings remain available; model browsing does not start a second background job. Packaging and installed acceptance remain separate from source integration. AI assistance: ChatGPT.
+
+## Bark narration pause candidate
+
+Candidate preserves the selected history, native cue text, explicit pauses,
+and the waveform between the first and last audible portions of each generated
+chunk. It removes only excessive near-silent padding at generated chunk
+edges and records the number of removed frames in each Bark export receipt.
+The shared narration assembler and all other engine behaviors remain
+unchanged. Automated checks do not judge inflection, naturalness, or whether
+the model follows expressive tags. Do not promote the candidate based on WAV
+validation or waveform metrics alone; compare against unprocessed takes and
+the preferred established engine before release.
+
+The broad regression sweep surfaced a stale Engine Lab copy assertion that
+expected only three engine names. The updated test checks the established
+engines plus the explicitly experimental Bark and MOSS description.

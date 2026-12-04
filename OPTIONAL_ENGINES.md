@@ -217,3 +217,13 @@ Open **Voice Engines**. Bark uses a separately configured isolated Python runtim
 In **Voice Engines → MOSS VoiceGenerator**, choose one of eight starting points in **MOSS voice preset**, or use **Custom voice**. Each preset has an explicit Male or Female label and fills the editable description and seed. Editing either value returns the selector to Custom; your edits are not overwritten. These are requested voice characteristics, not guaranteed speaker identities. Audition each take before using it in a long project. See the [MOSS VoiceGenerator model card](https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator) for model behavior.
 
 To apply an effect, select a generated WAV in **Recordings and comparison**, choose **Robotic Radio** or **Demonic Double**, set the strength, and click **Save effect copy**. Effects do not generate or rerender speech. A separate WAV is saved beside the original with a provenance receipt; the original and any previous copies remain unchanged. Effects accept up to two minutes of uncompressed 16-bit mono or stereo WAV at 8–48 kHz. They preserve sample rate, channel count, and frame count.
+
+### Bark pause handling and expression
+
+Bark trims excessive near-silent padding from generated segment edges. It
+preserves short breaths and gaps, retains a short margin around each segment,
+and does not edit inside a generated segment. Studio-authored pause tags are
+assembled separately and their durations are unchanged. Bark's native vocal
+cues are suggestions to the model, not guaranteed events or timing controls.
+Use an audition to check words, emphasis, voice continuity and cue response
+before an export goes into production.
