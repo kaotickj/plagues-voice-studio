@@ -122,3 +122,42 @@ def test_engine_desktop_presets_and_effect_worker(tmp_path,monkeypatch):
         assert ui.selected_path().name=="dry-robotic.wav"
     finally:
         ui.close();host.close()
+
+
+def test_chatterbox_export_effect_saves_and_selects_separate_wav(tmp_path, monkeypatch):
+    from time import monotonic, sleep
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication, QWidget
+    from chatterbox_studio.app import MainWindow
+    from chatterbox_studio.export_browser import ExportBrowser
+
+    qt = QApplication.instance() or QApplication([])
+    host = QWidget()
+    host.storage = tmp_path / "storage"
+    host.settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    host.player = SimpleNamespace(stop=lambda: None)
+    monkeypatch.setattr("chatterbox_studio.export_browser.old_export_directories", lambda: [])
+    library = ExportBrowser(host)
+    host.export_browser = library
+    host.tabs = SimpleNamespace(setCurrentWidget=lambda tab: selected_tabs.append(tab))
+    selected_tabs = []
+    source = make_pcm(tmp_path / "chatterbox-test.wav")
+    original = source.read_bytes()
+    host.last_output = str(source)
+
+    MainWindow._effect_last_export(host)
+    assert selected_tabs == [library]
+    assert library.selected_path() == source and library.effect_button.isEnabled()
+    library.effect_choice.setCurrentIndex(library.effect_choice.findData("demonic"))
+    library.effect_button.click()
+    deadline = monotonic() + 5
+    while library.is_busy and monotonic() < deadline:
+        qt.processEvents()
+        sleep(.01)
+    qt.processEvents()
+    assert not library.is_busy
+    result = source.with_name("chatterbox-test-demonic.wav")
+    assert library.selected_path() == result
+    assert source.read_bytes() == original and result.read_bytes() != original
+    assert result.with_suffix(".json").exists()
+    host.close()

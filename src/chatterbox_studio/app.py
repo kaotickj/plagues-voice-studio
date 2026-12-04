@@ -420,6 +420,10 @@ class MainWindow(QMainWindow):
         all_exports = QPushButton("Browse all exports")
         all_exports.clicked.connect(self._show_exports)
         actions.addWidget(all_exports)
+        self.effect_last = QPushButton("Add effect to last WAV")
+        self.effect_last.setEnabled(False)
+        self.effect_last.clicked.connect(self._effect_last_export)
+        actions.addWidget(self.effect_last)
         actions.addWidget(self.open_folder)
         narrate_layout.addLayout(actions)
 
@@ -703,7 +707,7 @@ class MainWindow(QMainWindow):
     def _speak_as(self):
         if (self.thread is not None or self.plugins.is_busy or any(
                 getattr(getattr(self, name, None), 'is_busy', False)
-                for name in ('bethesda_tab', 'engine_lab', 'model_manager'))):
+                for name in ('bethesda_tab', 'engine_lab', 'model_manager', 'export_browser'))):
             QMessageBox.information(self, 'Studio busy', 'Finish current work before recording or converting.')
             return
         from .speak_as import SpeakAsDialog
@@ -774,6 +778,14 @@ class MainWindow(QMainWindow):
     def _show_exports(self):
         self.export_browser.refresh()
         self.tabs.setCurrentWidget(self.export_browser)
+
+    def _effect_last_export(self):
+        output = getattr(self, 'last_output', None)
+        if output and self.export_browser.select_export(output):
+            self.tabs.setCurrentWidget(self.export_browser)
+            self.export_browser.effect_choice.setFocus()
+        else:
+            self._show_exports()
 
     def _choose_export(self):
         filename, _ = QFileDialog.getSaveFileName(self, "Export narration",
@@ -956,6 +968,7 @@ class MainWindow(QMainWindow):
         if output:
             self.results[job_id] = output
             self.last_output = output
+            self.effect_last.setEnabled(Path(output).suffix.lower() == ".wav")
             self.play.setEnabled(True)
             self.open_folder.setEnabled(True)
             # Newly generated files may be outside the current Export Library root.
@@ -1125,9 +1138,9 @@ class MainWindow(QMainWindow):
             return
         if self.thread is not None or any(
                 getattr(getattr(self, name, None), 'is_busy', False)
-                for name in ('bethesda_tab', 'engine_lab', 'model_manager')):
+                for name in ('bethesda_tab', 'engine_lab', 'model_manager', 'export_browser')):
             QMessageBox.information(self, "Generation running",
-                "Please stop generation or model downloads and wait until all tasks finish before closing.")
+                "Please stop generation, effects, or model downloads and wait until all tasks finish before closing.")
             event.ignore()
             return
         self.settings.setValue("model", self.model.currentData())

@@ -19,3 +19,10 @@ Voice Studio remains active research and development within the audio research p
 ## Linux engine integration (2026-12-04)
 
 Preserve the installed Linux lineage, including Speak As and the countdown. Bark Large, MOSS VoiceGenerator, presets and non-destructive effects are additive. Existing model and plugin settings remain available; model browsing does not start a second background job. Packaging and installed acceptance remain separate from source integration. AI assistance: ChatGPT.
+
+## Effects for Chatterbox exports
+
+Export Library can apply an effect to a supported WAV without any association
+with an engine-history row. Narration Studio can select its last WAV in that
+library. The same offline effect and worker preserve the original recording;
+output is saved as a new WAV beside the source, with a provenance receipt.
