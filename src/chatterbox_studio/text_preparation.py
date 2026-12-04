@@ -69,3 +69,31 @@ def normalize_english_times(text: str, on_change: Callable[[str, str], None] | N
 def prepare_render_text(text: str, language: str = 'en') -> str:
     """Use English clock wording only for an explicitly English render."""
     return normalize_english_times(text) if language.lower() in _ENGLISH else text
+
+
+# Match the uppercase acronym, not an inflected word or a component of a path,
+# domain, identifier, flag, or pre-existing spelling. A terminal period is OK.
+_TTS_ACRONYM = re.compile(r'(?<![\w./\\@+\-])TTS(?![\w/\\@+\-]|\.\w)')
+_CODE_SPAN = re.compile(r'(\x60+)(?:(?!\1)[\s\S])*?\1')
+
+
+def prepare_qwen_batch_pronunciation(text: str, language: str, *, spell_tts: bool) -> str:
+    """Opt-in spelling for English Qwen batch speech, not the reference text."""
+    if not spell_tts or language.lower() not in _ENGLISH or 'TTS' not in text:
+        return text
+
+    def prose(span: str) -> str:
+        output, start = [], 0
+        for protected in _PROTECTED.finditer(span):
+            output.extend((_TTS_ACRONYM.sub('T-T-S', span[start:protected.start()]),
+                           protected.group()))
+            start = protected.end()
+        output.append(_TTS_ACRONYM.sub('T-T-S', span[start:]))
+        return ''.join(output)
+
+    output, start = [], 0
+    for code in _CODE_SPAN.finditer(text):
+        output.extend((prose(text[start:code.start()]), code.group()))
+        start = code.end()
+    output.append(prose(text[start:]))
+    return ''.join(output)

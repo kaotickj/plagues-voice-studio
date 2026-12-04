@@ -9,7 +9,7 @@ from uuid import uuid4
 from . import native_vulkan as n
 from .batch_narration import MAX_MANUSCRIPT, MAX_PARTS
 from .optional_engines import clean_request
-from .text_preparation import prepare_render_text
+from .text_preparation import prepare_qwen_batch_pronunciation, prepare_render_text
 
 
 @dataclass(frozen=True)
@@ -45,9 +45,14 @@ def plan_qwen_batch(manuscript, limit, settings):
         raise ValueError(f"Enter a manuscript of up to {MAX_MANUSCRIPT:,} characters.")
     if not settings["voice_path"]:
         raise ValueError("Choose a reference audio file.")
-    settings = {**settings, "engine": "qwen3", "backend": "native_vulkan", "device": "vulkan"}
+    settings = dict(settings)
+    spell_tts = settings.pop("spell_tts", False)
+    source = prepare_qwen_batch_pronunciation(
+        manuscript.strip(), settings["language"], spell_tts=spell_tts)
+    if len(source) > MAX_MANUSCRIPT:
+        raise ValueError(f"Prepared narration exceeds {MAX_MANUSCRIPT:,} characters. Divide the manuscript.")
+    settings.update(engine="qwen3", backend="native_vulkan", device="vulkan")
     template = QwenBatchJob(tuple(settings.items()))
-    source = manuscript.strip()
     parts = []
     while source:
         if len(source) <= limit and len(prepare_render_text(source, settings["language"])) <= limit:

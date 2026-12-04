@@ -99,3 +99,14 @@ The initial batch dialog only accepted a typed path or file picker. Add a
 saved-voice choice backed by the existing local voice library and use the same
 population and transcript reload path for both saved voices and Browse.
 AI assistance: ChatGPT.
+
+
+### Optional English Qwen batch pronunciation
+
+In Long Text Batch, **Spell out TTS as T-T-S in narration** is off by default.
+It substitutes uppercase standalone occurrences in the spoken-input preview
+before applying the export part limit. It does not edit the manuscript,
+reference transcript, other languages, or other engines. Use the preview
+before generation; the resulting delivery still depends on the model and voice.
+Software qualification covers text and UI behavior only, not synthesis quality.
+AI assistance: ChatGPT.
