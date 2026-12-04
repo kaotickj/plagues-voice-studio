@@ -38,6 +38,9 @@ ENGINES = {
         'languages': ('English',),
         'link': 'https://github.com/suno-ai/bark',
     },
+    'moss': {'label': 'MOSS VoiceGenerator (voice design; experimental)',
+             'models': ('OpenMOSS-Team/MOSS-VoiceGenerator',), 'languages': ('English', 'Chinese'),
+             'link': 'https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator'},
     'kokoro': {
         'label': 'Kokoro',
         'models': ('Kokoro-82M/v1.0-INT8',),
@@ -71,8 +74,11 @@ def bark_model_files(directory: str) -> tuple[Path, ...]:
         raise EngineError('Select the existing Bark Large checkpoint folder; no downloads are performed.')
     folder = Path(directory).expanduser()
     files = tuple(folder / name for name in ('text_2.pt', 'coarse_2.pt', 'fine_2.pt'))
+    hf = ('source-manifest.json','config.json','generation_config.json','tokenizer.json','pytorch_model.bin')
+    if all((folder / f).is_file() for f in hf):
+        return tuple(folder / f for f in hf)
     if not all(p.is_file() for p in files):
-        raise EngineError('Bark Large requires text_2.pt, coarse_2.pt and fine_2.pt in the selected folder.')
+        raise EngineError('Use the qualified offline Bark Transformers snapshot, or native Bark. Native Bark requires text_2.pt, coarse_2.pt and fine_2.pt in the selected folder.')
     return files
 
 
@@ -161,6 +167,20 @@ def clean_request(request: dict) -> dict:
         if not ref_path.is_file() or ref_path.suffix.lower() != '.npz':
             raise EngineError('Choose an existing Bark history prompt (.npz), not a WAV reference.')
         bark_model_files(model_dir)
+    elif engine == 'moss':
+        design=str(request.get('voice_design','')).strip()
+        seed=str(request.get('moss_seed','1234')).strip()
+        if not 1<=len(design)<=600 or not design.isprintable():
+            raise EngineError('Describe the voice in one line (up to 600 characters). MOSS does not clone a reference.')
+        if not seed.isascii() or not seed.isdecimal() or len(seed)>10 or int(seed)>2147483647:
+            raise EngineError('Choose a MOSS seed from 0 through 2147483647.')
+        if len(text)>1000 or text.lstrip().startswith('-'):
+            raise EngineError('Use up to 1,000 prepared characters per MOSS passage, without a leading option marker.')
+        from .moss_voicegen import config
+        try:
+            config(str(request.get('moss_executable','')),model_dir)
+        except (ValueError,OSError) as exc:
+            raise EngineError(str(exc)) from exc
     elif engine == 'kokoro':
         if preset not in KOKORO_VOICES:
             raise EngineError('Select a supported Kokoro preset voice.')
@@ -182,8 +202,12 @@ def clean_request(request: dict) -> dict:
         raise EngineError('Speed must be from 0.5 to 2.0.')
     device = str(request.get('device', 'cpu'))
     backend = str(request.get('backend', 'python'))
-    if backend not in ('python', 'native_vulkan'):
+    if backend not in ('python', 'native_vulkan', 'moss_vulkan'):
         raise EngineError('Choose Python or Native Vulkan explicitly.')
+    if engine == 'moss' and (backend != 'moss_vulkan' or device != 'vulkan' or speed != 1.0):
+        raise EngineError('MOSS uses the explicit Vulkan GPU and native speaking speed; no CPU fallback.')
+    if engine != 'moss' and backend == 'moss_vulkan':
+        raise EngineError('The MOSS Vulkan backend is only available for MOSS VoiceGenerator.')
     if device not in ('cpu', 'auto', 'cuda', 'directml', 'vulkan'):
         raise EngineError('Invalid processing device.')
     if backend == 'python' and device == 'vulkan':
@@ -207,7 +231,8 @@ def clean_request(request: dict) -> dict:
     return {
         'engine': engine, 'model': model, 'text': text, 'language': language,
         'original_text': original_text, 'prepared_text': text,
-        'voice_path': '' if engine == 'kokoro' else str(ref_path.resolve()), 'output_path': str(out_path.absolute()),
+        **({'voice_design': design, 'moss_seed':seed, 'moss_executable':str(request.get('moss_executable',''))} if engine=='moss' else {}),
+        'voice_path': '' if engine in ('kokoro','moss') else str(ref_path.resolve()), 'output_path': str(out_path.absolute()),
         'ref_text': str(request.get('ref_text', ''))[:4000],
         'emotion': str(request.get('emotion', 'neutral')),
         'speed': speed, 'device': device, 'backend': backend,
@@ -215,7 +240,7 @@ def clean_request(request: dict) -> dict:
            ('native_executable', 'native_sha256', 'native_model_dir', 'native_gpu_lock')},
         'repo': str(request.get('repo', '')),
         'preset_voice': preset if engine == 'kokoro' else '',
-        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine in ('kokoro', 'bark') else '',
+        'model_dir': str(Path(model_dir).expanduser().resolve()) if engine in ('kokoro', 'bark', 'moss') else '',
         'profile': bool(request.get('profile', False)) if engine == 'kokoro' else False,
     }
 
@@ -246,6 +271,7 @@ class EngineRegistry:
         suffix = 'Scripts/python.exe' if sys.platform == 'win32' else 'bin/python'
         runtimes = [folder / 'kokoro-directml' / suffix, folder / 'kokoro-onnx' / suffix]
         python = next((p for p in runtimes if p.is_file()), runtimes[-1])
+        defaults['moss'] = {'python': '', 'model_dir': '', 'exe':'', 'backend':'moss_vulkan'}
         defaults['bark'] = {'python': '', 'model_dir': '', 'backend': 'python'}
         defaults['kokoro'] = {'python': str(python) if python.is_file() else '',
                               'model_dir': str(root() / 'models' / 'speech' / 'kokoro')}
@@ -493,6 +519,11 @@ def execute_probe(engine: str, python_exe: str, repo: str = '', timeout: int = 1
                   diagnostic_dir: Path | None = None, model_dir: str = '',
                   backend: str = 'python', native_settings: dict | None = None,
                   model: str = '') -> dict:
+    if engine == 'moss':
+        from .moss_voicegen import config
+        try:config((native_settings or {}).get('moss_executable',''),model_dir,deep=True)
+        except (OSError,ValueError) as exc:raise EngineError(str(exc)) from exc
+        return {'ready':True,'backend':'moss_vulkan','status':'Reviewed CLI and GGUF match; this probe did not run inference.'}
     if backend == 'native_vulkan':
         from .native_vulkan import validate_native_configuration, native_generation_blocker, NativeVulkanError
         if cancelled is not None and cancelled.is_set():
@@ -550,6 +581,12 @@ def execute_generation(request: dict, python_exe: str, cancelled: Event | None =
     """Single-shot optional engine, live diagnostics and controlled cancellation."""
     request = clean_request(request)
     engine = request['engine']
+    if engine == 'moss':
+        from .moss_voicegen import execute
+        from .native_vulkan import NativeVulkanCancelled,NativeVulkanError
+        try:return execute(request,cancelled,log,timeout_seconds,diagnostic_dir)
+        except NativeVulkanCancelled as exc:raise EngineCancelled(str(exc)) from exc
+        except (OSError,ValueError,NativeVulkanError) as exc:raise EngineError(str(exc)) from exc
     if request['backend'] == 'native_vulkan':
         from .native_vulkan import execute_native_generation, NativeVulkanError, NativeVulkanCancelled
         start = time.monotonic()

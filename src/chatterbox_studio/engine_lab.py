@@ -48,7 +48,7 @@ class OptionalEngineWorker(QObject):
                 result = execute_probe(engine, exe, repo, cancelled=self.cancel_event,
                                        log=self.message.emit, diagnostic_dir=self.diagnostic_dir,
                                        model_dir=model_dir, **options)
-                detail = (result['status'] if result.get('backend') == 'native_vulkan' else
+                detail = (result['status'] if result.get('backend') in ('native_vulkan','moss_vulkan') else
                           result['runtime'] + '; available providers: ' + ', '.join(result['providers']) if engine == 'kokoro' else
                           f'PyTorch {result["torch"]}, CUDA: {result["cuda_available"]}')
                 self.message.emit(f'{ENGINES[engine]["label"]}: {detail}')
@@ -93,7 +93,7 @@ class EngineLab(QWidget):
         headline = QLabel('VOICE ENGINES')
         headline.setObjectName('sectionTitle')
         outer.addWidget(headline)
-        note = QLabel('Qwen3-TTS, IndexTTS 2.5, Kokoro and experimental Bark use independent runtimes and shared model storage. '
+        note = QLabel('Qwen3-TTS, IndexTTS 2.5, Kokoro and experimental Bark plus MOSS VoiceGenerator use independent runtimes and shared model storage. '
                       'Python remains the default. Native Vulkan is an explicit Linux option for reviewed local runtimes; '
                       'Index native generation remains unavailable until placement verification is qualified.')
         note.setWordWrap(True)
@@ -124,15 +124,19 @@ class EngineLab(QWidget):
             self.kokoro_py.setPlaceholderText('.../PlaguedAI/runtimes/python/kokoro-onnx/bin/python')
         self.kokoro_models = QLineEdit(self.config['kokoro']['model_dir'])
         self.kokoro_models.setToolTip('Folder containing kokoro-v1.0.int8.onnx and voices-v1.0.bin; shared by all tools.')
+        self.moss_exe = QLineEdit(self.config['moss']['exe'])
+        self.moss_model = QLineEdit(self.config['moss']['model_dir'])
         self.bark_py = QLineEdit(self.config['bark']['python'])
         self.bark_models = QLineEdit(self.config['bark']['model_dir'])
-        self.bark_models.setToolTip('Existing native Bark Large folder: text_2.pt, coarse_2.pt, fine_2.pt.')
+        self.bark_models.setToolTip('Existing qualified Bark Transformers snapshot or native Large checkpoint folder.')
         for title, field, directory in [
             ('Qwen3 Python', self.qwen_py, False),
             ('IndexTTS Python', self.index_py, False),
             ('IndexTTS repository', self.index_repo, True),
             ('Kokoro Python', self.kokoro_py, False),
             ('Kokoro model folder', self.kokoro_models, True),
+            ('MOSS Vulkan executable', self.moss_exe, False),
+            ('MOSS VoiceGenerator GGUF', self.moss_model, False),
             ('Bark Python', self.bark_py, False),
             ('Bark Large checkpoint folder', self.bark_models, True),
         ]:
@@ -201,6 +205,7 @@ class EngineLab(QWidget):
         self.backend.setObjectName('optional_engine_backend')
         self.backend.addItem('Python (existing runtime; compatible default)', 'python')
         self.backend.addItem('Native Vulkan (Linux, explicit GPU)', 'native_vulkan')
+        self.backend.addItem('MOSS Vulkan (Linux)', 'moss_vulkan')
         self.backend.currentIndexChanged.connect(self._backend_changed)
         form.addRow('Backend', self.backend)
         self.backend_note = QLabel('')
@@ -215,6 +220,13 @@ class EngineLab(QWidget):
         for name, value in [('CPU (compatible default)', 'cpu'), ('Auto', 'auto'), ('NVIDIA CUDA', 'cuda')]:
             self.device.addItem(name, value)
         form.addRow('Compute', self.device)
+        self.moss_design=QLineEdit()
+        self.moss_design.setMaxLength(600)
+        self.moss_design.setPlaceholderText('Describe a fictional voice: tone, register, pace and emotion')
+        form.addRow('MOSS voice description',self.moss_design)
+        self.moss_seed=QLineEdit('1234')
+        self.moss_seed.setMaxLength(10)
+        form.addRow('MOSS seed',self.moss_seed)
         self.voice = QComboBox()
         form.addRow('Reference voice', self.voice)
         self.bark_prompt = QLineEdit()
@@ -334,7 +346,13 @@ class EngineLab(QWidget):
             path = QFileDialog.getExistingDirectory(self, 'Select engine folder')
         else:
             filters = 'Executables (*.exe);;All files (*)' if sys.platform == 'win32' else 'All files (*)'
-            path, _ = QFileDialog.getOpenFileName(self, 'Select isolated Python interpreter', '', filters)
+            if field is self.moss_model:
+                title,filters='Select existing MOSS VoiceGenerator model','GGUF model (*.gguf)'
+            elif field is self.moss_exe:
+                title='Select the reviewed MOSS Vulkan executable'
+            else:
+                title='Select isolated Python interpreter'
+            path, _ = QFileDialog.getOpenFileName(self, title, '', filters)
         if path: field.setText(path)
 
     def _browse_bark_prompt(self):
@@ -346,6 +364,7 @@ class EngineLab(QWidget):
         self.config['qwen3'].update(python=self.qwen_py.text().strip())
         self.config['index25'].update(python=self.index_py.text().strip(), repo=self.index_repo.text().strip())
         self.config['kokoro'].update(python=self.kokoro_py.text().strip(), model_dir=self.kokoro_models.text().strip())
+        self.config['moss'].update(exe=self.moss_exe.text().strip(),model_dir=self.moss_model.text().strip())
         self.config['bark'].update(python=self.bark_py.text().strip(), model_dir=self.bark_models.text().strip(), backend='python')
         self.config['native'].update({key: field.text().strip() for key, field in self.native_fields.items()})
         if self.engine.currentData() in ('qwen3', 'index25'):
@@ -371,9 +390,9 @@ class EngineLab(QWidget):
         if not hasattr(self, 'device') or not hasattr(self, 'compare'):
             return
         eng = self.engine.currentData()
-        if eng in ('kokoro', 'bark'):
+        if eng in ('kokoro', 'bark','moss') or self.backend.currentData()=='moss_vulkan':
             self.backend.blockSignals(True)
-            self.backend.setCurrentIndex(self.backend.findData('python'))
+            self.backend.setCurrentIndex(self.backend.findData('moss_vulkan' if eng=='moss' else 'python'))
             self.backend.blockSignals(False)
         native = eng in ('qwen3', 'index25') and self.backend.currentData() == 'native_vulkan'
         self.backend.setEnabled(eng in ('qwen3', 'index25'))
@@ -385,7 +404,14 @@ class EngineLab(QWidget):
             self._python_controls[eng] = (self.device.currentData(), self.emotion.currentData(), self.speed.value())
         current = self.device.currentData()
         self.device.clear()
-        if native:
+        if eng=='moss':
+            self.device.addItem('Vulkan GPU 0 (no fallback)','vulkan')
+            self.emotion.setCurrentIndex(self.emotion.findData('neutral'))
+            self.speed.setValue(1.0)
+        elif eng=='bark':
+            self.device.addItem('GPU via PyTorch (CUDA / ROCm runtime)','cuda')
+            self.speed.setValue(1.0)
+        elif native:
             self.device.addItem('Vulkan GPU 0 (no fallback)', 'vulkan')
             self.emotion.setCurrentIndex(self.emotion.findData('neutral'))
             self.speed.setValue(1.0)
@@ -417,7 +443,12 @@ class EngineLab(QWidget):
         blocker = native_generation_blocker(eng) if native else ''
         if native and sys.platform != 'linux':
             blocker = 'Native Vulkan currently supports Linux only. Choose Python on this platform.'
-        self.backend_note.setText(blocker or ('Native Vulkan0: at most 1,000 prepared characters; reference at most 30 seconds. '
+        if eng=='moss' and sys.platform!='linux':
+            blocker='MOSS VoiceGenerator currently requires the reviewed Linux Vulkan runtime.'
+        if eng=='moss':
+            self.backend_note.setText(blocker or 'Vulkan GPU only. Design a voice with text; audition consistency and pacing before reuse.')
+        else:
+            self.backend_note.setText(blocker or ('Native Vulkan0: at most 1,000 prepared characters; reference at most 30 seconds. '
                                             'Exact Qwen transcript or explicitly embedding-only conditioning; no CPU fallback. '
                                             'GPU generation still requires runtime qualification.' if native else
                                             'Python uses the separately configured runtime and selected compute device.'))
@@ -453,8 +484,9 @@ class EngineLab(QWidget):
             self.language.blockSignals(False)
         is_kokoro = eng == 'kokoro'
         is_bark = eng == 'bark'
+        is_moss = eng == 'moss'
         self.bark_browse.setVisible(is_bark)
-        for field, visible in ((self.bark_prompt, is_bark), (self.voice, not (is_kokoro or is_bark)), (self.ref_text, not (is_kokoro or is_bark)),
+        for field, visible in ((self.moss_design, is_moss),(self.moss_seed, is_moss),(self.bark_prompt, is_bark), (self.voice, not (is_kokoro or is_bark or is_moss)), (self.ref_text, not (is_kokoro or is_bark or is_moss)),
                                (self.preset_voice, is_kokoro), (self.emotion, eng == 'index25'),
                                (self.speed, eng in ('index25', 'kokoro'))):
             field.setVisible(visible)
@@ -512,6 +544,9 @@ class EngineLab(QWidget):
             if index >= 0: combo.setCurrentIndex(index)
         if 'speed' in chosen:
             self.speed.setValue(float(chosen['speed']))
+        if engine=='moss':
+            self.moss_design.setText(str(chosen.get('voice_design','')))
+            self.moss_seed.setText(str(chosen.get('moss_seed','1234')))
         if engine == 'bark':
             self.bark_prompt.setText(str(chosen.get('bark_prompt', '')))
             self.speed.setValue(1.0)
@@ -566,6 +601,8 @@ class EngineLab(QWidget):
                 'backend': self.backend.currentData(),
                 'preset_voice': self.preset_voice.currentData() if self.engine.currentData() == 'kokoro' else '',
             }
+            if self.engine.currentData()=='moss':
+                engines['moss'].update(voice_design=self.moss_design.text(),moss_seed=self.moss_seed.text())
             if self.engine.currentData() == 'bark':
                 engines['bark']['bark_prompt'] = self.bark_prompt.text().strip()
             if self.backend.currentData() == 'native_vulkan':
@@ -643,12 +680,15 @@ class EngineLab(QWidget):
         if engine == 'kokoro':
             voice = ''
             lang = KOKORO_VOICES[preset][1]
+        elif engine=='moss':
+            voice=''
+            speed,emotion=1.0,'neutral'
         elif engine == 'bark':
             voice = self.bark_prompt.text().strip()
             speed, emotion = 1.0, 'neutral'
         else:
             voice = self.host.voices.resolve(self.voice.currentData() or '')
-        name = character or (KOKORO_VOICES[preset][0] if engine == 'kokoro' else self.voice.currentText()) or 'speaker'
+        name = character or (KOKORO_VOICES[preset][0] if engine == 'kokoro' else 'designed-voice' if engine=='moss' else self.voice.currentText()) or 'speaker'
         from .pvs_library import new_export_directory
         root = new_export_directory(self.host.storage)
         output = new_output_path(root, f'{name}_{engine}')
@@ -664,6 +704,10 @@ class EngineLab(QWidget):
         }
         backend = self.backend.currentData() if engine == self.engine.currentData() else saved.get('backend', self.config.get(engine, {}).get('backend', 'python'))
         result['backend'] = backend
+        if engine=='moss':
+            result.update(backend='moss_vulkan',device='vulkan',model_dir=self.moss_model.text().strip(),
+                          moss_executable=self.moss_exe.text().strip(),voice_design=self.moss_design.text(),
+                          moss_seed=self.moss_seed.text(),ref_text='')
         if backend == 'native_vulkan':
             native_settings = self._native_request_settings(engine, model) if engine == self.engine.currentData() else saved.get('native_settings', self._native_request_settings(engine, model))
             result.update(native_settings, device='vulkan')
@@ -715,6 +759,8 @@ class EngineLab(QWidget):
         engine = self.engine.currentData()
         entry = self.config[engine]
         options = {}
+        if engine=='moss':
+            options={'backend':'moss_vulkan','native_settings':{'moss_executable':entry['exe']}}
         if self.backend.currentData() == 'native_vulkan':
             options = {'backend': 'native_vulkan', 'model': self.model.currentData(),
                        'native_settings': self._native_request_settings(engine, self.model.currentData())}

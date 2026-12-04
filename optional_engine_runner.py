@@ -100,11 +100,17 @@ def probe(engine: str, model_dir: str = '') -> dict:
             from indextts.infer_v2_5 import IndexTTS2  # noqa: F401
             import torch
         elif engine == 'bark':
-            bark_offline_setup(model_dir)
             import torch
             import numpy  # noqa: F401
             import soundfile  # noqa: F401
-            from bark import generate_audio, preload_models  # noqa: F401
+            if is_transformers_bark(model_dir):
+                bark_transformers_snapshot(model_dir)
+                from transformers import BarkModel, BarkProcessor  # noqa: F401
+                if not torch.cuda.is_available():
+                    raise RuntimeError('The configured PyTorch GPU is unavailable; no CPU fallback.')
+            else:
+                bark_offline_setup(model_dir)
+                from bark import generate_audio, preload_models  # noqa: F401
         elif engine == 'kokoro':
             from kokoro_onnx import Kokoro  # noqa: F401
             import onnxruntime as ort
@@ -541,6 +547,87 @@ def bark_history_prompt(path: str):
     return result
 
 
+BARK_SNAPSHOT_REV = '70a8a7d34168586dc5d028fa9666aceade177992'
+BARK_MANIFEST_SHA = 'a04a28ec278c0ebaf6e7fe014b6843b00cc545e41b1dd8bc4c62e8d430e5512c'
+
+
+def is_transformers_bark(directory):
+    return bool(directory) and (Path(directory)/'pytorch_model.bin').is_file()
+
+
+def bark_transformers_snapshot(directory):
+    import hashlib
+    p=Path(directory).resolve(strict=True)
+    m=p/'source-manifest.json'
+    raw=m.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=BARK_MANIFEST_SHA:
+        raise ValueError('Choose the qualified offline Bark Large snapshot and trusted manifest.')
+    manifest=json.loads(raw)
+    if manifest.get('revision')!=BARK_SNAPSHOT_REV:
+        raise ValueError('Unexpected Bark model revision.')
+    for name,content in manifest['files'].items():
+        if Path(name).name!=name:
+            raise ValueError('Invalid Bark snapshot manifest.')
+        with (p/name).open('rb') as f:
+            if hashlib.file_digest(f,'sha256').hexdigest()!=content['sha256']:
+                raise ValueError('Bark snapshot does not match the pinned offline model.')
+    return p
+
+
+def bark_transformers_run(req, history, plan_narration, assemble):
+    import numpy as np
+    import torch
+    import transformers
+    from transformers import BarkModel,BarkProcessor
+    if req.get('device')!='cuda' or not torch.cuda.is_available():
+        raise RuntimeError('This Bark snapshot requires explicit CUDA or ROCm GPU placement; no CPU fallback.')
+    if not torch.__version__.startswith('2.10.0') or transformers.__version__!='4.57.3':
+        raise RuntimeError('Select the qualified Torch 2.10.0 and Transformers 4.57.3 Bark runtime.')
+    os.environ.update(HF_HUB_OFFLINE='1',TRANSFORMERS_OFFLINE='1',TORCH_FORCE_WEIGHTS_ONLY_LOAD='1')
+    if not Path(req['model_dir']).is_dir():
+        raise ValueError('Bark snapshot folder missing.')
+    stage('Verifying the pinned offline Bark Large files')
+    snapshot=bark_transformers_snapshot(req['model_dir'])
+    processor=BarkProcessor.from_pretrained(str(snapshot),local_files_only=True,speaker_embeddings_dict_path=None)
+    steps=plan_narration(req['text'],processor.tokenizer)
+    # Check all text spans before loading the model, not after partially publishing.
+    planned=[]
+    for step in steps:
+        if step.kind!='speech':continue
+        ids=processor.tokenizer.encode(step.text,add_special_tokens=False,truncation=False)
+        encoded=processor(step.text,voice_preset=history,return_tensors='pt')
+        speaker=encoded.pop('history_prompt')
+        if not 0<len(ids)<=256 or encoded.input_ids.shape!=(1,256) or encoded.input_ids[0][encoded.attention_mask[0].bool()].tolist()!=ids:
+            raise ValueError('Bark processor truncated or changed the planned text.')
+        if set(speaker)!=set(history) or any(not np.array_equal(speaker[k].numpy(),v) for k,v in history.items()):
+            raise ValueError('Bark processor changed the selected history.')
+        planned.append((step.text,encoded,speaker))
+    device=torch.device('cuda:0')
+    stage('Loading Bark Large on the selected GPU')
+    model=BarkModel.from_pretrained(str(snapshot),local_files_only=True,use_safetensors=False,
+                                   weights_only=True,dtype=torch.float32).to(device).eval()
+    params=list(model.parameters())
+    if not params or not all(p.device==device for p in params) or model.generation_config.sample_rate!=24000:
+        raise RuntimeError('Bark GPU placement or sample rate could not be verified.')
+    source=iter(planned)
+    def generate(text):
+        expected,encoded,speaker=next(source)
+        if text!=expected:raise ValueError('Bark narration plan changed.')
+        kwargs=dict(encoded.to(device))
+        kwargs['history_prompt']={k:v.to(device=device,dtype=torch.long) for k,v in speaker.items()}
+        with torch.inference_mode():
+            audio=model.generate(**kwargs,semantic_temperature=.7,coarse_temperature=.7,fine_temperature=.5)
+        if audio.device!=device or audio.ndim!=2 or audio.shape[0]!=1:
+            raise RuntimeError('Bark audio placement or shape did not match the GPU request.')
+        data=audio[0].detach().cpu().numpy()
+        if not data.size or not np.isfinite(data).all():raise RuntimeError('Bark returned invalid audio.')
+        return data
+    with open(req['output_path'],'xb') as output:
+        assemble(output,steps,24000,generate,stage)
+    return {'backend':'transformers.BarkModel','device':str(device),'model_revision':BARK_SNAPSHOT_REV,
+            'sample_rate':24000,'speech_segments':len(planned),'history_format':'npz','torch':torch.__version__}
+
+
 def bark_run(req: dict) -> dict:
     # The optional interpreter runs with -I. Use the same owned sources
     # shipped for isolated children by ChatterboxStudio.spec.
@@ -550,6 +637,8 @@ def bark_run(req: dict) -> dict:
     from chatterbox_studio.bark_planning import plan_bark_narration
     from chatterbox_studio.audio_assembly import write_narration_wav
     history = bark_history_prompt(req['voice_path'])
+    if is_transformers_bark(req['model_dir']):
+        return bark_transformers_run(req,history,plan_bark_narration,write_narration_wav)
     generation = bark_offline_setup(req['model_dir'])
     import torch
     from bark import SAMPLE_RATE, generate_audio, preload_models
