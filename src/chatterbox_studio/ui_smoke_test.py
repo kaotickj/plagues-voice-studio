@@ -363,7 +363,7 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 lab.engine.setCurrentIndex(lab.engine.findData('moss'))
                 if lab.moss_preset.isHidden() or lab.moss_preset.count()!=9 or lab.backend.currentData()!='moss_vulkan':
                     raise RuntimeError('MOSS presets or reviewed Vulkan controls failed to switch.')
-                if lab.effect_choice.count()!=2:
+                if any(lab.effect_choice.findData(key) < 0 for key in ('robotic', 'demonic', 'god', 'ghost', 'telephone')):
                     raise RuntimeError('Non-destructive effects are missing.')
                 lab.engine.setCurrentIndex(lab.engine.findData('qwen3'))
                 if lab.voice.isHidden() or not lab.preset_voice.isHidden():
