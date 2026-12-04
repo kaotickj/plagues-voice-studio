@@ -26,3 +26,11 @@ Export Library can apply an effect to a supported WAV without any association
 with an engine-history row. Narration Studio can select its last WAV in that
 library. The same offline effect and worker preserve the original recording;
 output is saved as a new WAV beside the source, with a provenance receipt.
+
+## Effects and credits update
+
+Added God, Ghost and Telephone to the shared offline effects used by Voice
+Engines and Export Library. Finished effect copies retain the source frame
+count and never replace dry recordings. About now exposes a formatted,
+accessible Credits & Licenses tab and a registry-backed diagnostic list;
+packaged notices distinguish optional runtime, checkpoint and application terms.

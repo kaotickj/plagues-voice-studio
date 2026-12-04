@@ -138,9 +138,11 @@ other model variants still require their own qualification.</p>
 '''),
     ('Privacy and licenses', 'permissions watermark local data licensing credits copyright internet', '''
 <h2>Privacy, permissions and licenses</h2>
-<p>Chatterbox, Qwen3-TTS and IndexTTS 2.5 synthesize speech locally after their required models have been downloaded. Initial model retrieval may contact Hugging Face or other upstream model providers. Qwen3-TTS uses its own local Python environment.</p>
-<p>Only clone a person's voice with their permission. <b>Chatterbox's upstream watermarking has not been removed.</b></p>
-<p>Chatterbox TTS is developed by <b>Resemble AI</b> and Qwen3-TTS by the Qwen team. IndexTTS 2.5 is developed by the IndexTTS team. Each upstream library, model and game conversion utility retains its individual terms. See <code>THIRD_PARTY_NOTICES.md</code> in the project.</p>
+<p>Voice Studio synthesizes speech locally after the selected engine and its models are installed.
+Initial downloads may contact upstream model providers.</p>
+<p>Only clone a person's voice with permission. Chatterbox's upstream watermarking is retained.</p>
+<p>Open <b>About → Credits &amp; Licenses</b> for current engine and model choices and links to their terms.
+Libraries, model weights and game conversion utilities retain their own terms.</p>
 <p><a href="https://github.com/resemble-ai/chatterbox">Resemble AI's Chatterbox source</a></p>
 '''),
     ('Kokoro preset voices', 'kokoro onnx michael fenrir george heart bella emma speed shared models reference cloning', '''

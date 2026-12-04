@@ -217,3 +217,13 @@ Open **Voice Engines**. Bark uses a separately configured isolated Python runtim
 In **Voice Engines → MOSS VoiceGenerator**, choose one of eight starting points in **MOSS voice preset**, or use **Custom voice**. Each preset has an explicit Male or Female label and fills the editable description and seed. Editing either value returns the selector to Custom; your edits are not overwritten. These are requested voice characteristics, not guaranteed speaker identities. Audition each take before using it in a long project. See the [MOSS VoiceGenerator model card](https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator) for model behavior.
 
 To apply an effect, select a generated WAV in **Recordings and comparison**, choose **Robotic Radio** or **Demonic Double**, set the strength, and click **Save effect copy**. Effects do not generate or rerender speech. A separate WAV is saved beside the original with a provenance receipt; the original and any previous copies remain unchanged. Effects accept up to two minutes of uncompressed 16-bit mono or stereo WAV at 8–48 kHz. They preserve sample rate, channel count, and frame count.
+
+### Effects on exported speech
+
+In Export Library, choose a compatible WAV, select an effect and strength,
+then choose **Save effect copy**. Chatterbox narration also has **Add effect
+to last WAV**. Robotic Radio adds a buzzy carrier, Demonic Double adds low
+layers, God combines a lower double with a large room, Ghost adds drifting
+echoes, and Telephone narrows the tone. Effects keep the original recording
+and its timing untouched; reverberation cannot extend beyond the source
+duration. No speech engine is run.

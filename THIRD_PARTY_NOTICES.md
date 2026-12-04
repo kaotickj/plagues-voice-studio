@@ -8,7 +8,7 @@ The original application source license remains MIT.
 
 - **Chatterbox** by Resemble AI: MIT-licensed source, audio watermarking retained.
   https://github.com/resemble-ai/chatterbox
-- **Model weights**: distributed separately by Resemble AI via Hugging Face.
+- **Chatterbox model weights** (Nano, Turbo, Original English, Multilingual V3): distributed separately by Resemble AI via Hugging Face.
   Review license/model cards and usage conditions before redistributing bundles.
 - **spacy-pkuseg**, by ExplosionAI and the pkuseg authors: MIT source,
   https://github.com/explosion/spacy-pkuseg . Chatterbox Multilingual's Chinese
@@ -44,10 +44,18 @@ The example installer copies this notice; it is not a complete legal compliance 
   bundle-evidence review in `BETHESDA_VOICE_EXPORT_RESEARCH.md`.
 
 
-### Optional speech engines in experimental 0.3.0-alpha1
+### Optional speech engines
 
-- **Qwen3-TTS**, developed by Qwen/Alibaba, https://github.com/QwenLM/Qwen3-TTS . Separate source/model terms apply; not included in the host package. Optional explicit installation by the user.
+- **Qwen3-TTS**, developed by Qwen/Alibaba, https://github.com/QwenLM/Qwen3-TTS . Separate terms apply to the runtime and [0.6B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) and [1.7B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) models; not included in the host package. Optional explicit installation by the user.
 - **IndexTTS 2.5**, developed by IndexTTS upstream, https://github.com/index-tts/index-tts . Code/models are released under the Bilibili Model Use License Agreement; read the official LICENSE and DISCLAIMER. Not bundled. An optional setup script requires the user's license review acknowledgement.
+- **Bark Large**, by Suno: [MIT source](https://github.com/suno-ai/bark) and
+  [MIT checkpoint](https://huggingface.co/suno/bark). The separate runtime,
+  model files and encoded history presets are not bundled.
+- **MOSS VoiceGenerator**, by OpenMOSS Team: the [original model](https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator)
+  declares Apache 2.0. Linux Vulkan integration uses a separately supplied
+  [GGUF conversion](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/MOSS-VoiceGenerator-GGUF)
+  and [audio.cpp runtime](https://github.com/0xShug0/audio.cpp). Consult the exact
+  artifact terms separately. Neither is bundled.
 - The optional-engine subprocess runners are original integration code; they do not confer any licensing or redistribution rights to the upstream packages, models or generated output.
 
 ### Optional Kokoro speech engine

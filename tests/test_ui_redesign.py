@@ -19,8 +19,8 @@ def test_about_dialog_imports_qdialog_and_uses_nonmodal_show():
     assert 'Copy diagnostics' in module
     assert 'Voice Engines' in module
     assert 'IndexTTS 2.5' in module
-    assert 'has been verified working on the creator' in module
-    assert 'separate Python environment' in module
+    assert 'Bilibili Model Use License' in module
+    assert 'installed separately.' in module
 
 
 def test_help_topics_are_searchable_without_models_or_network():

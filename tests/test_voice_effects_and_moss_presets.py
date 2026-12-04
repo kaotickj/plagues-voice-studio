@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from chatterbox_studio.moss_presets import MOSS_PRESETS, matching_moss_preset
-from chatterbox_studio.voice_effects import apply_voice_effect, VoiceEffectCancelled, VoiceEffectError
+from chatterbox_studio.voice_effects import EFFECTS, apply_voice_effect, VoiceEffectCancelled, VoiceEffectError
 
 def make_pcm(path, channels=1, width=2, rate=24000):
     t=np.arange(rate)/rate
@@ -23,7 +23,7 @@ def make_pcm(path, channels=1, width=2, rate=24000):
 def sha(f):
     return hashlib.sha256(f.read_bytes()).hexdigest()
 
-@pytest.mark.parametrize("effect",["robotic","demonic"])
+@pytest.mark.parametrize("effect",tuple(EFFECTS))
 @pytest.mark.parametrize("channels",[1,2])
 def test_fx_preserves_dry_duration_channels_and_hashes(tmp_path,effect,channels):
     dry=make_pcm(tmp_path/"voice.wav",channels)
@@ -161,3 +161,44 @@ def test_chatterbox_export_effect_saves_and_selects_separate_wav(tmp_path, monke
     assert source.read_bytes() == original and result.read_bytes() != original
     assert result.with_suffix(".json").exists()
     host.close()
+
+
+def test_new_voice_effects_distinct_and_available_for_chatterbox(tmp_path):
+    import wave
+    from chatterbox_studio.voice_effects import EFFECTS
+    dry = make_pcm(tmp_path / "narration.wav")
+    assert EFFECTS["god"] == "God"
+    hashes = [sha(apply_voice_effect(dry, effect, .75)) for effect in EFFECTS]
+    assert len(set(hashes)) == len(hashes)
+
+    # A single short impulse should produce a decaying chamber around 483ms.
+    impulse = tmp_path / "impulse.wav"
+    with wave.open(str(impulse), "wb") as out:
+        out.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        samples = np.zeros(24000, dtype="<i2")
+        samples[0] = 20000
+        out.writeframes(samples.tobytes())
+    with wave.open(str(apply_voice_effect(impulse, "god", 1.0)), "rb") as inp:
+        wet = np.frombuffer(inp.readframes(inp.getnframes()), dtype="<i2")
+    assert 0 < abs(int(wet[11592])) < abs(int(wet[1080])) < abs(int(wet[0]))
+    assert wet.size == samples.size
+
+
+def test_about_credits_readout_and_model_choices():
+    from PyQt6.QtWidgets import QApplication, QTabWidget
+    from chatterbox_studio.about_dialog import AboutDialog
+    qt = QApplication.instance() or QApplication([])
+    dialog = AboutDialog()
+    tabs = dialog.findChild(QTabWidget, "about_tabs")
+    tabs.setCurrentWidget(dialog.credits)
+    assert tabs.tabText(tabs.currentIndex()) == "Credits && Licenses"
+    assert dialog.credits.accessibleName() == "Credits and Licenses"
+    readout = dialog.credits.toPlainText()
+    assert readout.startswith("Credits & Licenses")
+    for name in ("Nano", "Turbo", "Original English", "Multilingual V3", "0.6B",
+                 "1.7B", "IndexTTS 2.5", "Kokoro-82M", "Bark Large", "MOSS VoiceGenerator", "Seed-VC"):
+        assert name in readout
+    assert "Bilibili Model Use License" in readout
+    assert "Kokoro-82M/v1.0-INT8" in dialog.diagnostics.toPlainText()
+    assert 'href="https://huggingface.co/suno/bark"' in dialog.credits.toHtml()
+    dialog.close()

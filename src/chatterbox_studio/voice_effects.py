@@ -7,7 +7,8 @@ from pathlib import Path
 import tempfile
 import wave
 
-EFFECTS={"robotic":"Robotic Radio","demonic":"Demonic Double"}
+EFFECTS={"robotic":"Robotic Radio","demonic":"Demonic Double","god":"God",
+         "ghost":"Ghost","telephone":"Telephone"}
 MAX_SECONDS=120
 BLOCK=16_384
 
@@ -57,8 +58,26 @@ def _processed(x,lo,hi,rate,effect,amount):
         t=n/rate
         carrier=(.76*np.sin(2*np.pi*72*t)+.24*np.sin(2*np.pi*144*t))[:,None]
         wet=.68*dry*carrier+.26*dry+.12*_sample(x,n-.009*rate)
-    else:
+    elif effect=="demonic":
         wet=.57*_downshift(x,n,rate,-5)+.27*_downshift(x,n,rate,-10)+.13*_sample(x,n-.079*rate)
+    elif effect=="god":
+        # Keep the direct word intelligible over a low double and a large,
+        # decaying room. Delays are nonuniform to avoid a rhythmic repeat.
+        wet=.62*dry+.25*_downshift(x,n,rate,-4)+.11*_downshift(x,n,rate,-8)
+        for delay,gain in ((.045,.16),(.079,.11),(.123,.085),(.187,.065),
+                           (.253,.048),(.345,.035),(.483,.022),(.621,.013)):
+            wet+=gain*_sample(x,n-delay*rate)
+    elif effect=="ghost":
+        # Fade the floating echoes in and out without moving the dry voice.
+        t=n/rate
+        sway=(.8+.2*np.sin(2*np.pi*1.7*t))[:,None]
+        wet=.45*dry+(.32*_sample(x,n-(.038+.003*np.sin(2*np.pi*1.3*t))*rate)
+                     +.26*_sample(x,n-.13*rate)+.17*_sample(x,n-.29*rate))*sway
+    else:  # telephone
+        # Short smoothing taps roll off treble; a wider average removes bass.
+        bright=sum(_sample(x,n-k*.000075*rate) for k in range(4))*.25
+        bass=sum(_sample(x,n-k*.00035*rate) for k in range(7))/7
+        wet=np.tanh(2.6*(bright-bass))*.75
     mixed=dry+(wet-dry)*amount
     if not np.isfinite(mixed).all():
         raise VoiceEffectError("The effect produced invalid samples.")
