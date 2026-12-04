@@ -329,8 +329,13 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 if model_manager.is_busy:
                     raise RuntimeError('Model Manager started a download during initialization.')
                 lab = window.engine_lab
-                if lab is None or lab.engine.count() != 3:
-                    raise RuntimeError('Voice Engines tab missing or incomplete.')
+                expected_engines = {'qwen3', 'index25', 'kokoro', 'bark', 'moss'}
+                actual_engines = {lab.engine.itemData(i) for i in range(lab.engine.count())} if lab else set()
+                if not expected_engines <= actual_engines:
+                    raise RuntimeError('Voice Engines tab missing engines: '+str(expected_engines-actual_engines))
+                if not all((window.model.isEnabled(), model_manager.model.isEnabled(), lab.model.isEnabled())):
+                    raise RuntimeError('Model selection is unexpectedly locked.')
+                lab.engine.setCurrentIndex(lab.engine.findData('qwen3'))
                 if lab.registry.read()['qwen3']['python']:
                     raise RuntimeError('Smoke test should have isolated optional-engine settings.')
                 if lab.model.count() != 2:
@@ -339,7 +344,7 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                     raise RuntimeError('Voice-engine live diagnostics pane missing.')
                 if not lab.elapsed_timer.isSingleShot() and lab.elapsed_timer.isActive():
                     raise RuntimeError('Optional engine timer started during initialization.')
-                lab.engine.setCurrentIndex(1)
+                lab.engine.setCurrentIndex(lab.engine.findData('index25'))
                 if lab.model.count() != 1 or lab.language.count() != 5:
                     raise RuntimeError('IndexTTS settings failed to switch.')
                 lab.engine.setCurrentIndex(lab.engine.findData('kokoro'))
@@ -352,7 +357,15 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                     raise RuntimeError('Kokoro compute choices do not match this platform.')
                 if not lab.ref_text.isHidden() or lab.compare.isEnabled():
                     raise RuntimeError('Kokoro must not offer reference cloning or cloned-voice comparison.')
-                lab.engine.setCurrentIndex(0)
+                lab.engine.setCurrentIndex(lab.engine.findData('bark'))
+                if lab.bark_prompt.isHidden() or lab.device.currentData() != 'cuda':
+                    raise RuntimeError('Bark history and explicit GPU controls failed to switch.')
+                lab.engine.setCurrentIndex(lab.engine.findData('moss'))
+                if lab.moss_preset.isHidden() or lab.moss_preset.count()!=9 or lab.backend.currentData()!='moss_vulkan':
+                    raise RuntimeError('MOSS presets or reviewed Vulkan controls failed to switch.')
+                if lab.effect_choice.count()!=2:
+                    raise RuntimeError('Non-destructive effects are missing.')
+                lab.engine.setCurrentIndex(lab.engine.findData('qwen3'))
                 if lab.voice.isHidden() or not lab.preset_voice.isHidden():
                     raise RuntimeError('Cloning reference controls failed to return after Kokoro.')
                 lab.character.setEditText('Smoke Test Character')
