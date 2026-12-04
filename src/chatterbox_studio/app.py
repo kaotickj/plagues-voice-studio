@@ -22,6 +22,7 @@ from . import __version__
 from .jobs import LANGUAGES, MODEL_CHOICES, NarrationJob, is_narration_profile_supported
 from .batch_narration import make_batch_jobs, plan_batch
 from .batch_join import AssemblyPlan
+from .qwen_batch import QwenBatchJob, make_qwen_jobs, plan_qwen_batch
 from .voice_effects import AUDIO_SUFFIXES
 from .paths import user_data_dir
 from .settings_migration import copy_legacy_settings
@@ -848,7 +849,13 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self, "Open failed", str(exc))
 
-    def _plan_narration_batch(self, text, limit):
+    def _plan_narration_batch(self, text, limit, *, qwen=None):
+        if qwen is not None:
+            from .native_vulkan import validate_native_configuration
+            settings = {**qwen, **self.engine_lab._native_request_settings("qwen3", qwen["model"])}
+            plan = plan_qwen_batch(text, limit, settings)
+            validate_native_configuration("qwen3", qwen["model"], settings)
+            return plan
         voice_id = self.voice.currentData() or ''
         template = NarrationJob(
             text=text, model=self.model.currentData(),
@@ -869,7 +876,7 @@ class MainWindow(QMainWindow):
             raise ValueError(reason)
         template, parts = review
         parent = destination if destination is not None else new_export_directory(self.storage)
-        jobs = make_batch_jobs(template, parts, parent)
+        jobs = (make_qwen_jobs if isinstance(template, QwenBatchJob) else make_batch_jobs)(template, parts, parent)
         prefix = datetime.now().strftime('narration-%Y%m%d-%H%M%S-')
         if destination is None:
             parent.mkdir(parents=True, exist_ok=True)
@@ -878,7 +885,9 @@ class MainWindow(QMainWindow):
             jobs = [replace(job, format='wav', output_path=str(folder / f'part-{i:03d}.wav'))
                     for i, job in enumerate(jobs, 1)]
             self.batch_assemblies[jobs[-1].job_id] = AssemblyPlan(
-                tuple(job.job_id for job in jobs), folder / f'narration.{template.format}', manuscript)
+                tuple(job.job_id for job in jobs), folder / f'narration.{template.format}', manuscript,
+                'qwen3' if isinstance(template, QwenBatchJob) else 'chatterbox', template.model,
+                dict(template.settings)['ref_text'] if isinstance(template, QwenBatchJob) else '')
         else:
             jobs = [replace(job, output_path=str(folder / Path(job.output_path).name)) for job in jobs]
         self.queue.extend(jobs)
@@ -1038,7 +1047,7 @@ class MainWindow(QMainWindow):
             # Newly generated files may be outside the current Export Library root.
             self.export_browser.add_root(Path(output).parent)
             job = next((job for job in self.queue if job.job_id == job_id), None)
-            self.engine_lab.remember_recording(output, 'Chatterbox', job.model if job else '')
+            self.engine_lab.remember_recording(output, 'Qwen3-TTS' if isinstance(job, QwenBatchJob) else 'Chatterbox', job.model if job else '')
         if error:
             self._log(f"{job_id[:8]}: {error}")
         self._refresh_queue()
@@ -1053,7 +1062,8 @@ class MainWindow(QMainWindow):
         self.play.setEnabled(True)
         self.open_folder.setEnabled(True)
         self.export_browser.add_root(Path(output).parent)
-        self.engine_lab.remember_recording(output, "Chatterbox", "Joined narration")
+        job = next((job for job in self.queue if job.job_id == job_ids[-1]), None)
+        self.engine_lab.remember_recording(output, "Qwen3-TTS" if isinstance(job, QwenBatchJob) else "Chatterbox", "Joined narration")
         self._log(f"Saved combined narration: {output}")
         self._refresh_queue()
 

@@ -1,5 +1,9 @@
 """Long text review panel; actual rendering stays in the host's queue."""
 from pathlib import Path
+from chatterbox_studio.reference_transcripts import read_transcript, save_transcript
+from PyQt6.QtCore import QUrl
+from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtWidgets import QComboBox, QFormLayout, QLineEdit
 
 from PyQt6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
                              QPushButton, QSpinBox, QVBoxLayout, QWidget)
@@ -16,10 +20,65 @@ class BatchPanel(QWidget):
         self.review = None
         self.destination = None
         body = QVBoxLayout(self)
-        intro = QLabel("Split a manuscript into numbered audio files using the current "
-                       "Chatterbox voice, model and GPU settings in Narration Studio.")
+        intro = QLabel("Choose an engine and split a manuscript into reviewed narration parts.")
         intro.setWordWrap(True)
         body.addWidget(intro)
+        self.engine = QComboBox()
+        self.engine.setAccessibleName("Batch engine")
+        self.engine.addItem("Chatterbox (Narration Studio settings)", "chatterbox")
+        self.engine.addItem("Qwen3-TTS (Vulkan GPU)", "qwen3")
+        body.addWidget(self.engine)
+        self.qwen = QWidget(self)
+        form = QFormLayout(self.qwen)
+        self.qwen_model = QComboBox()
+        for size in ("0.6B", "1.7B"):
+            model = f"Qwen3-TTS-12Hz-{size}-Base"
+            self.qwen_model.addItem(model, "Qwen/" + model)
+        form.addRow("&Qwen model", self.qwen_model)
+        self.qwen_language = QComboBox()
+        self.qwen_language.addItems(("English", "Spanish", "French", "German", "Italian",
+                                     "Chinese", "Japanese", "Korean", "Russian", "Portuguese"))
+        form.addRow("&Language", self.qwen_language)
+        self.reference = QLineEdit()
+        self.reference.setAccessibleName("Reference audio file")
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(self.choose_reference)
+        self.play_reference = QPushButton("Play Reference")
+        self.play_reference.setEnabled(False)
+        self.play_reference.clicked.connect(self.toggle_reference)
+        audio_row = QHBoxLayout()
+        for item in (self.reference, browse, self.play_reference):
+            audio_row.addWidget(item)
+        form.addRow("Reference audio", audio_row)
+        self.reference_text = QPlainTextEdit()
+        self.reference_text.setMaximumHeight(78)
+        self.reference_text.setPlaceholderText("Type or paste the exact words heard in the reference clip.")
+        ref_label = QLabel("Reference &transcript")
+        ref_label.setBuddy(self.reference_text)
+        form.addRow(ref_label, self.reference_text)
+        save = QPushButton("Save Reference Transcript")
+        save.setToolTip("Save or update the transcript for this exact audio. Saving a blank transcript removes it.")
+        save.clicked.connect(self.save_reference_text)
+        form.addRow(save)
+        help_text = QLabel("Use a reference of at most 30 seconds. Qwen exports WAV using the configured Native Vulkan runtime.")
+        help_text.setWordWrap(True)
+        form.addRow(help_text)
+        self.reference_player = QMediaPlayer(self)
+        self.reference_output = QAudioOutput(self)
+        self.reference_player.setAudioOutput(self.reference_output)
+        self.reference_player.playbackStateChanged.connect(
+            lambda state: self.play_reference.setText(
+                "Stop Reference" if state == QMediaPlayer.PlaybackState.PlayingState else "Play Reference"))
+        self.reference_player.errorOccurred.connect(
+            lambda error, detail: self.status.setText("Reference playback failed: " + detail))
+        self._reference_loaded = None
+        self.reference.textChanged.connect(self.reference_changed)
+        self.reference.editingFinished.connect(self.load_reference_text)
+        for signal in (self.qwen_model.currentIndexChanged, self.qwen_language.currentIndexChanged,
+                       self.reference_text.textChanged):
+            signal.connect(self.invalidate)
+        self.qwen.hide()
+        body.addWidget(self.qwen)
         sources = QHBoxLayout()
         load = QPushButton("Open text file…")
         load.clicked.connect(self.load_file)
@@ -69,7 +128,81 @@ class BatchPanel(QWidget):
         for button in (self.folder, self.enqueue, self.run):
             actions.addWidget(button)
         body.addLayout(actions)
+        self.engine.currentIndexChanged.connect(self.engine_changed)
         self.invalidate()
+
+    def engine_changed(self):
+        enabled = self.engine.currentData() == "qwen3"
+        self.qwen.setVisible(enabled)
+        self.limit.setMaximum(1000 if enabled else 5000)
+        if not enabled:
+            self.reference_player.stop()
+        self.invalidate()
+
+    def choose_reference(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Choose voice reference", self.reference.text(),
+                                                  "Audio (*.wav *.mp3 *.flac *.ogg)")
+        if filename:
+            self.reference.setText(filename)
+            self.load_reference_text()
+
+    def reference_changed(self):
+        self.reference_player.stop()
+        path = Path(self.reference.text().strip()).expanduser()
+        valid = path.is_file()
+        if not valid or path.resolve() != self._reference_loaded:
+            self._reference_loaded = None
+            self.reference_text.clear()
+        self.play_reference.setEnabled(valid)
+        self.invalidate()
+
+    def load_reference_text(self):
+        path = Path(self.reference.text().strip()).expanduser()
+        if not path.is_file():
+            return
+        path = path.resolve()
+        if path == self._reference_loaded:
+            return
+        try:
+            transcript = read_transcript(path)
+        except (OSError, ValueError) as exc:
+            self.reference_text.clear()
+            self.status.setText(str(exc))
+            return
+        self._reference_loaded = path
+        self.reference_text.setPlainText(transcript)
+
+    def save_reference_text(self):
+        try:
+            value = self.reference_text.toPlainText()
+            save_transcript(self.reference.text().strip(), value)
+            self.status.setText("Reference transcript saved." if value.strip() else "Saved transcript cleared.")
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+
+    def toggle_reference(self):
+        if self.reference_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.reference_player.stop()
+        else:
+            path = Path(self.reference.text().strip()).expanduser()
+            if not path.is_file():
+                self.status.setText("Choose an existing reference audio file.")
+                return
+            self.reference_player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+            self.reference_player.setPosition(0)
+            self.reference_player.play()
+
+    def hideEvent(self, event):
+        self.reference_player.stop()
+        super().hideEvent(event)
+
+    def make_plan(self):
+        if self.engine.currentData() == "chatterbox":
+            return self.context.plan_narration_batch(self.source.toPlainText(), self.limit.value())
+        self.load_reference_text()
+        return self.context.plan_narration_batch(self.source.toPlainText(), self.limit.value(),
+            qwen={"model": self.qwen_model.currentData(), "language": self.qwen_language.currentText(),
+                  "voice_path": self.reference.text().strip(), "ref_text": self.reference_text.toPlainText()})
 
     def cancel(self):
         pass  # The regular Queue tab provides Cancel after handoff.
@@ -104,8 +237,8 @@ class BatchPanel(QWidget):
     def preview(self):
         self.invalidate()
         try:
-            self.review = self.context.plan_narration_batch(self.source.toPlainText(), self.limit.value())
-        except (ValueError, OSError) as exc:
+            self.review = self.make_plan()
+        except (ValueError, OSError, RuntimeError) as exc:
             self.status.setText(str(exc))
             return
         template, parts = self.review
@@ -113,9 +246,13 @@ class BatchPanel(QWidget):
                             for i, part in enumerate(parts, 1)))
         output = (f"1 {template.format.upper()} file from {len(parts)} parts" if self.single.isChecked()
                   else f"{len(parts)} {template.format.upper()} file(s)")
+        conditioning = ""
+        if self.engine.currentData() == "qwen3":
+            conditioning = (" Exact reference transcript supplied." if self.reference_text.toPlainText().strip()
+                            else " No transcript supplied: using voice-only conditioning.")
         self.status.setText(f"{output} · {template.model} · "
                             f"{template.voice_id or 'built-in voice'} · {template.device.upper()}. "
-                            "Your source text is unchanged.")
+                            "Your source text is unchanged." + conditioning)
         self.enqueue.setEnabled(True)
         self.run.setEnabled(True)
 
@@ -123,13 +260,13 @@ class BatchPanel(QWidget):
         if self.review is None:
             return
         try:
-            current = self.context.plan_narration_batch(self.source.toPlainText(), self.limit.value())
+            current = self.make_plan()
             if current != self.review:
                 self.invalidate()
                 raise ValueError("Narration settings changed. Preview the parts again.")
             self.context.queue_narration_batch(current, self.destination, run,
                 single=self.single.isChecked(), manuscript=self.source.toPlainText())
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self.status.setText(str(exc))
             return
         self.invalidate()

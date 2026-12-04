@@ -9,6 +9,8 @@ from .engine import Engine, GenerationCancelled
 from .jobs import NarrationJob
 from .error_messages import friendly_generation_error
 from .rocm import ExternalSession, session_key
+from .qwen_batch import QwenBatchJob, render_qwen_batch
+from .native_vulkan import NativeVulkanCancelled
 
 
 class RenderWorker(QObject):
@@ -42,9 +44,24 @@ class RenderWorker(QObject):
                 active.__exit__(None, None, None)
 
         try:
+            skip = 0
             for index, job in enumerate(self.jobs):
                 if cancelled():
                     break
+                if index < skip:
+                    continue
+                if isinstance(job, QwenBatchJob):
+                    group = [job]
+                    for candidate in self.jobs[index+1:]:
+                        if (not isinstance(candidate, QwenBatchJob) or candidate.settings != job.settings or
+                                Path(candidate.output_path).parent != Path(job.output_path).parent):
+                            break
+                        group.append(candidate)
+                    skip = index + len(group)
+                    close_external()
+                    if not self._run_qwen(group, cancelled, message):
+                        break
+                    continue
                 next_job = self.jobs[index+1] if index+1 < len(self.jobs) else None
                 keep_after = (job.device == 'rocm' and next_job is not None
                               and next_job.device == 'rocm' and session_key(job) == session_key(next_job))
@@ -86,6 +103,30 @@ class RenderWorker(QObject):
                 message(f"ERROR: Could not stop the owned ROCm worker: {exc}")
             finally:
                 self.done.emit()
+
+    def _run_qwen(self, jobs, cancelled, message):
+        self.job_started.emit(jobs[0].job_id)
+        complete = 0
+        try:
+            for job, path in render_qwen_batch(jobs, self.cancel_event, message):
+                if complete:
+                    self.job_started.emit(job.job_id)
+                self.available[job.job_id] = path
+                self.job_finished.emit(job.job_id, str(path), "")
+                complete += 1
+                if (plan := self.assemblies.get(job.job_id)) is not None:
+                    self._assemble(plan)
+        except NativeVulkanCancelled:
+            if complete < len(jobs):
+                self.job_finished.emit(jobs[complete].job_id, "", "Cancelled")
+            return False
+        except Exception as exc:
+            error = friendly_generation_error(exc)
+            if complete < len(jobs):
+                self.job_finished.emit(jobs[complete].job_id, "", error)
+            message(f"ERROR: {error}")
+            return False
+        return True
 
     def _assemble(self, plan):
         try:

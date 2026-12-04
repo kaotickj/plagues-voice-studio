@@ -82,3 +82,13 @@ The r7 build includes searchable Help topics on reference selection, supplying
 the Qwen Base transcript, applying effects to loaded audio, handling long WAVs,
 and how Recent Generations retains path references across restarts. The initial
 archive without the Help update was superseded before delivery.
+
+## Qwen Long Text Batch and reference transcripts (2026-12-04)
+
+Added Qwen Base 0.6B/1.7B through the reviewed Native Vulkan runtime, leaving
+the Chatterbox path intact. Runtime reference selection, playback and exact
+transcript editing are separate from the manuscript. Optional local reference
+transcripts follow the audio content, including byte-identical library imports.
+A synthetic two-part protocol smoke verified native exports and physical GPU
+placement, not speech quality. Python Qwen batch is out of scope. AI assistance:
+ChatGPT.

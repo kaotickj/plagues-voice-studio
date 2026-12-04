@@ -16,6 +16,9 @@ class AssemblyPlan:
     job_ids: tuple[str, ...]
     target: Path
     manuscript: str
+    engine: str = 'chatterbox'
+    model: str = ''
+    ref_text: str = ''
 
 
 def stream_wave(parts, destination, cancelled):
@@ -95,7 +98,9 @@ def assemble_batch(plan, available, cancelled):
             raise ValueError('The combined recording must be WAV or MP3')
         metadata = write_export_metadata(audio, {
             'text': plan.manuscript, 'original_text': plan.manuscript,
-            'engine': 'chatterbox', 'render_scope': 'full_document',
+            'engine': plan.engine, 'render_scope': 'full_document',
+            **({'backend': 'native_vulkan', 'model': plan.model, 'ref_text': plan.ref_text}
+               if plan.engine == 'qwen3' else {}),
             'output_path': str(target), 'format': target.suffix[1:],
             'sample_rate': rate, 'frames': frames, 'joined_parts': len(parts),
             'source_job_ids': list(plan.job_ids),

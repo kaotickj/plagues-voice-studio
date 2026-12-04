@@ -51,8 +51,17 @@ is saved. Compatible external ROCm parts share one loaded model. It keeps the
 original manuscript untouched and carries narration
 directives across part boundaries. Cancel from the Queue tab; finished audio stays
 on disk and unstarted parts stay queued. External ROCm limits each prepared part to
-1,000 characters. This plugin does not use the separate Voice Engines tab (Bark,
-MOSS, and the other optional engines), or process its engines.
+1,000 characters.
+
+For **Qwen3-TTS**, select the Native Vulkan GPU option in Long Text Batch,
+then choose the model, language, and reference audio there. **Play Reference**
+lets you listen while editing the separate transcript field. The transcript
+is optional and should match the clip, not the manuscript. **Save Reference
+Transcript** saves or updates it locally for those exact audio bytes; saving
+it blank clears it. Existing clips can be edited in Voice Engines too. The
+app does not change the source audio. Qwen exports individual or joined WAVs
+from one Vulkan session and never falls back to CPU. The runtime and model
+paths are configured under Voice Engines. Other optional engines do not batch.
 
 **Audio effects and Recent Generations:** Use **Load audio…** in Voice
 Engines or Export Library to apply effects to an existing audio file. In

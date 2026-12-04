@@ -279,6 +279,11 @@ class EngineLab(QWidget):
         self.ref_text.setFixedHeight(75)
         self.ref_text.setPlaceholderText('Exact words spoken in the reference audio; optional for Qwen voice cloning, helps speaker fidelity.')
         form.addRow('Reference transcript', self.ref_text)
+        self.save_ref_text = QPushButton('Save Reference Transcript')
+        self.save_ref_text.setToolTip('Save or update the transcript for this audio. Blank clears it.')
+        self.save_ref_text.clicked.connect(self._save_reference_transcript)
+        form.addRow(self.save_ref_text)
+        self.voice.currentIndexChanged.connect(self._load_reference_transcript)
         self.emotion = QComboBox()
         for name in ('neutral','happy','angry','sad','afraid','disgusted','melancholic','surprised','calm'):
             self.emotion.addItem(name.capitalize(), name)
@@ -550,6 +555,7 @@ class EngineLab(QWidget):
         self.speed.setToolTip('Kokoro speaking speed: >1.0 speaks faster.' if is_kokoro else
                               'IndexTTS duration factor: >1.0 slows the speech.')
         self.ref_text.setEnabled(eng == 'qwen3')
+        self.save_ref_text.setVisible(eng == 'qwen3')
         if is_kokoro:
             if getattr(self, '_last_engine', None) != 'kokoro':
                 self._clone_device = self.device.currentData()
@@ -622,13 +628,38 @@ class EngineLab(QWidget):
         if self.engine.currentData() == 'kokoro':
             self._kokoro_voice_changed()
 
+    def _load_reference_transcript(self, *_):
+        from .reference_transcripts import read_transcript
+        path = self.host.voices.resolve(self.voice.currentData() or '')
+        try:
+            self.ref_text.setPlainText(read_transcript(path) if path else '')
+        except (ValueError, OSError):
+            self.ref_text.clear()
+
+    def _save_reference_transcript(self):
+        from .reference_transcripts import save_transcript
+        path = self.host.voices.resolve(self.voice.currentData() or '')
+        try:
+            value = self.ref_text.toPlainText()
+            save_transcript(path, value)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, 'Reference transcript not saved', str(exc))
+            return
+        self.status.setText('Reference transcript saved.' if value.strip() else 'Saved transcript cleared.')
+
     def refresh_voices(self):
         selected = self.voice.currentData()
-        self.voice.clear()
-        for item in self.host.voices.list_voices():
-            self.voice.addItem(item['name'], item['id'])
-        index = self.voice.findData(selected)
-        if index >= 0: self.voice.setCurrentIndex(index)
+        self.voice.blockSignals(True)
+        try:
+            self.voice.clear()
+            for item in self.host.voices.list_voices():
+                self.voice.addItem(item['name'], item['id'])
+            index = self.voice.findData(selected)
+            if index >= 0: self.voice.setCurrentIndex(index)
+        finally:
+            self.voice.blockSignals(False)
+        if self.voice.currentData() != selected:
+            self._load_reference_transcript()
 
     def refresh_profiles(self, selected: str = ''):
         profiles = self.profiles.read()
@@ -649,7 +680,9 @@ class EngineLab(QWidget):
         self.refresh_voices()
         voice_index = self.voice.findData(profile.get('voice_id'))
         if voice_index >= 0: self.voice.setCurrentIndex(voice_index)
-        self.ref_text.setPlainText(profile.get('ref_text', ''))
+        self._load_reference_transcript()
+        if not self.ref_text.toPlainText():
+            self.ref_text.setPlainText(profile.get('ref_text', ''))
         preferred = profile.get('preferred_engine', 'qwen3')
         index = self.engine.findData(preferred)
         if index >= 0: self.engine.setCurrentIndex(index)
