@@ -14,6 +14,9 @@ from PyQt6.QtWidgets import (
     QHeaderView, QSplitter, QDialog, QTabWidget,
 )
 
+from .moss_presets import MOSS_PRESETS, matching_moss_preset
+from .voice_effects import EFFECTS
+
 from .optional_engines import (
     ENGINES, KOKORO_VOICES, EngineRegistry, CharacterStore, EngineError, EngineCancelled,
     clean_request, new_output_path, execute_generation, execute_probe,
@@ -22,16 +25,18 @@ from .optional_engines import (
 
 class OptionalEngineWorker(QObject):
     message = pyqtSignal(str)
+    effect_result = pyqtSignal(str, str, float)
     result = pyqtSignal(str, str, float)  # engine, output, elapsed seconds
     failure = pyqtSignal(str)
     finished = pyqtSignal()
 
     def __init__(self, jobs: list[tuple[dict, str]] | None = None,
                  probe: tuple[str, str, str, str] | None = None,
-                 diagnostic_dir: Path | None = None):
+                 diagnostic_dir: Path | None = None, effect=None):
         super().__init__()
         self.jobs = jobs or []
         self.probe = probe
+        self.effect = effect
         self.diagnostic_dir = diagnostic_dir
         self.cancel_event = Event()
 
@@ -42,6 +47,16 @@ class OptionalEngineWorker(QObject):
     def run(self):
         from time import monotonic
         try:
+            if self.effect:
+                from .voice_effects import apply_voice_effect, VoiceEffectCancelled
+                source,effect,amount=self.effect
+                start=monotonic()
+                try: output=apply_voice_effect(source,effect,amount,self.cancel_event)
+                except VoiceEffectCancelled:
+                    self.message.emit('Cancelled. The original recording was not changed.')
+                    return
+                self.effect_result.emit(effect,str(output),monotonic()-start)
+                return
             if self.probe:
                 engine, exe, repo, model_dir, *native = self.probe
                 options = native[0] if native else {}
@@ -220,6 +235,12 @@ class EngineLab(QWidget):
         for name, value in [('CPU (compatible default)', 'cpu'), ('Auto', 'auto'), ('NVIDIA CUDA', 'cuda')]:
             self.device.addItem(name, value)
         form.addRow('Compute', self.device)
+        self.moss_preset=QComboBox()
+        self.moss_preset.addItem('Custom voice','')
+        for key,preset in MOSS_PRESETS.items():
+            self.moss_preset.addItem(preset.label,key)
+        self.moss_preset.setToolTip('Starting points for voice design. A description and seed do not guarantee the same speaker.')
+        form.addRow('MOSS voice preset',self.moss_preset)
         self.moss_design=QLineEdit()
         self.moss_design.setMaxLength(600)
         self.moss_design.setPlaceholderText('Describe a fictional voice: tone, register, pace and emotion')
@@ -227,6 +248,9 @@ class EngineLab(QWidget):
         self.moss_seed=QLineEdit('1234')
         self.moss_seed.setMaxLength(10)
         form.addRow('MOSS seed',self.moss_seed)
+        self.moss_preset.activated.connect(self._moss_preset_selected)
+        self.moss_design.textChanged.connect(self._refresh_moss_preset)
+        self.moss_seed.textChanged.connect(self._refresh_moss_preset)
         self.voice = QComboBox()
         form.addRow('Reference voice', self.voice)
         self.bark_prompt = QLineEdit()
@@ -319,6 +343,27 @@ class EngineLab(QWidget):
             button.clicked.connect(function)
             buttons.addWidget(button)
         result_layout.addLayout(buttons)
+        fx=QHBoxLayout()
+        fx.addWidget(QLabel('Voice effect'))
+        self.effect_choice=QComboBox()
+        for key,label in EFFECTS.items():self.effect_choice.addItem(label,key)
+        fx.addWidget(self.effect_choice)
+        self.effect_amount=QDoubleSpinBox()
+        self.effect_amount.setRange(5,100)
+        self.effect_amount.setSingleStep(5)
+        self.effect_amount.setDecimals(0)
+        self.effect_amount.setValue(65)
+        self.effect_amount.setSuffix('%')
+        self.effect_amount.setAccessibleName('Voice effect strength')
+        fx.addWidget(self.effect_amount)
+        self.apply_effect=QPushButton('Save effect copy')
+        self.apply_effect.setToolTip('Apply to the selected PCM WAV without changing it. No model is run.')
+        self.apply_effect.setEnabled(False)
+        self.apply_effect.clicked.connect(self.apply_selected_effect)
+        self.table.itemSelectionChanged.connect(self._refresh_effect_action)
+        fx.addWidget(self.apply_effect)
+        fx.addStretch()
+        result_layout.addLayout(fx)
         layout.addWidget(results)
         setup = 'scripts/setup_kokoro_windows.ps1' if sys.platform == 'win32' else 'LINUX.md (optional runtimes)'
         self.status = QLabel(f'Choose an engine, verify its runtime with Test selected engine, then generate speech. Kokoro setup: {setup}.')
@@ -486,7 +531,7 @@ class EngineLab(QWidget):
         is_bark = eng == 'bark'
         is_moss = eng == 'moss'
         self.bark_browse.setVisible(is_bark)
-        for field, visible in ((self.moss_design, is_moss),(self.moss_seed, is_moss),(self.bark_prompt, is_bark), (self.voice, not (is_kokoro or is_bark or is_moss)), (self.ref_text, not (is_kokoro or is_bark or is_moss)),
+        for field, visible in ((self.moss_preset,is_moss),(self.moss_design, is_moss),(self.moss_seed, is_moss),(self.bark_prompt, is_bark), (self.voice, not (is_kokoro or is_bark or is_moss)), (self.ref_text, not (is_kokoro or is_bark or is_moss)),
                                (self.preset_voice, is_kokoro), (self.emotion, eng == 'index25'),
                                (self.speed, eng in ('index25', 'kokoro'))):
             field.setVisible(visible)
@@ -523,6 +568,20 @@ class EngineLab(QWidget):
         profile = self.profiles.read().get(name, {})
         chosen = profile.get('engines', {}).get(eng, {})
         self._apply_engine_settings(chosen)
+
+    def _moss_preset_selected(self,index):
+        seed=self.moss_preset.itemData(index)
+        if not seed:
+            self.moss_design.selectAll()
+            self.moss_design.setFocus()
+            return
+        preset=MOSS_PRESETS[seed]
+        self.moss_design.setText(preset.description)
+        self.moss_seed.setText(preset.seed)
+
+    def _refresh_moss_preset(self,*_):
+        key=matching_moss_preset(self.moss_design.text(),self.moss_seed.text())
+        self.moss_preset.setCurrentIndex(self.moss_preset.findData(key))
 
     def _kokoro_voice_changed(self, *_):
         if self.engine.currentData() == 'kokoro':
@@ -713,7 +772,7 @@ class EngineLab(QWidget):
             result.update(native_settings, device='vulkan')
         return clean_request(result)
 
-    def _start(self, jobs=None, probe=None):
+    def _start(self, jobs=None, probe=None, effect=None):
         from .native_vulkan import native_generation_blocker
         for request, _ in jobs or []:
             if request.get('backend') == 'native_vulkan' and native_generation_blocker(request['engine']):
@@ -733,12 +792,13 @@ class EngineLab(QWidget):
                 'Finish or cancel the active narration or model operation before starting a voice-engine operation.')
             return
         self.thread = QThread(self)
-        self.worker = OptionalEngineWorker(jobs=jobs, probe=probe,
+        self.worker = OptionalEngineWorker(jobs=jobs, probe=probe, effect=effect,
                                            diagnostic_dir=self.host.storage / 'engine_logs')
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.message.connect(self._diagnostic_message)
         self.worker.result.connect(self._generation_result)
+        self.worker.effect_result.connect(self._effect_saved)
         self.worker.failure.connect(self._failure)
         self.worker.finished.connect(self.thread.quit)
         self.worker.finished.connect(self.worker.deleteLater)
@@ -746,11 +806,12 @@ class EngineLab(QWidget):
         self.thread.finished.connect(self.thread.deleteLater)
         self.generate.setEnabled(False); self.compare.setEnabled(False); self.test.setEnabled(False)
         self.cancel.setEnabled(True)
+        self._refresh_effect_action()
         from time import monotonic
         self._started_at = monotonic()
-        self._last_status = 'Isolated engine process starting...'
+        self._last_status = 'Applying a local voice effect…' if effect else 'Isolated engine process starting...'
         self.diagnostics.clear()
-        self._diagnostic_message('Launching isolated engine. Use Cancel to stop.')
+        self._diagnostic_message('Rendering a separate WAV copy. Use Cancel to stop.' if effect else 'Launching isolated engine. Use Cancel to stop.')
         self.elapsed_timer.start()
         self.thread.start()
 
@@ -852,15 +913,38 @@ class EngineLab(QWidget):
         self.generate.setEnabled(True); self.compare.setEnabled(self.engine.currentData() in ('qwen3', 'index25')); self.test.setEnabled(True)
         self.cancel.setEnabled(False)
         self._backend_changed()
+        self._refresh_effect_action()
 
     def cancel_work(self):
         if self.worker is not None:
             self.worker.cancel()
-            self._diagnostic_message('Cancel requested. Stopping the isolated engine process...')
+            self._diagnostic_message('Cancel requested.')
 
     @property
     def is_busy(self):
         return self.thread is not None
+
+    def _refresh_effect_action(self):
+        source=self.selected_path()
+        self.apply_effect.setEnabled(self.thread is None and source is not None and source.suffix.lower()=='.wav')
+
+    def apply_selected_effect(self):
+        source=self.selected_path()
+        if source and source.is_file() and source.suffix.lower()=='.wav':
+            self._start(effect=(source,self.effect_choice.currentData(),self.effect_amount.value()/100))
+        else:
+            QMessageBox.information(self,'Select audio','Select a completed WAV recording first.')
+
+    def _effect_saved(self,effect,output,elapsed):
+        row=self.table.rowCount()
+        self.table.insertRow(row)
+        for col,value in enumerate(('Voice effect',EFFECTS[effect],f'{elapsed:.1f}s',output)):
+            item=QTableWidgetItem(value)
+            if col==3:item.setData(Qt.ItemDataRole.UserRole,output)
+            self.table.setItem(row,col,item)
+        self.table.selectRow(row)
+        self.host.export_browser.add_root(Path(output).parent)
+        self._diagnostic_message('Saved the effect copy. The original WAV is unchanged.')
 
     def selected_path(self) -> Path | None:
         row = self.table.currentRow()
