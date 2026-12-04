@@ -291,6 +291,27 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 if prep_dialog.panel.send_button.isEnabled():
                     raise RuntimeError('Script Prep handoff bypassed review.')
                 prep_dialog.close()
+                batch_action = next((action for action in window.plugins.menu.actions()
+                                     if action.data() == 'long-text-batch'), None)
+                if batch_action is None:
+                    raise RuntimeError('Long Text Batch was not packaged/discovered.')
+                original_model, original_device = window.model.currentIndex(), window.device.currentIndex()
+                try:
+                    window.model.setCurrentIndex(window.model.findData('nano'))
+                    window.device.setCurrentIndex(window.device.findData('cuda'))
+                    batch_action.trigger()
+                    batch = window.plugins.dialogs['long-text-batch']
+                    batch.panel.limit.setValue(220)
+                    batch.panel.source.setPlainText('A sentence for the test manuscript. ' * 28)
+                    batch.panel.preview()
+                    if (not batch.isVisible() or not batch.panel.run.isEnabled()
+                            or len(batch.panel.review[1]) < 2 or window.thread is not None):
+                        raise RuntimeError('Long Text Batch failed to preview without starting inference.')
+                    report['long_text_batch'] = {'planned_parts': len(batch.panel.review[1])}
+                    batch.close()
+                finally:
+                    window.model.setCurrentIndex(original_model)
+                    window.device.setCurrentIndex(original_device)
                 # Regression: exercise the actual About action twice, including
                 # closing the dialog between attempts, in the frozen EXE.
                 about_button = window.findChild(QPushButton, 'about_button')

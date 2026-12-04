@@ -30,7 +30,7 @@ def qt_app():
 def plugin(qt_app, tmp_path):
     host = QMainWindow()
     transfers = []
-    spec = discover_plugins([ROOT/'plugins'])[0][0]
+    spec = next(s for s in discover_plugins([ROOT/'plugins'])[0] if s.plugin_id == 'promotional-writer')
     context = PluginContext(host, tmp_path, lambda: '', lambda text: transfers.append(text) or True)
     with patch('writer_core.settings.Path.home', return_value=tmp_path):
         panel = load_factory(spec)(context)
@@ -97,11 +97,12 @@ def test_menu_reuses_dialog_and_cancel_prevents_busy_close(qt_app, tmp_path):
     host.engine_lab = host.bethesda_tab = host.model_manager = SimpleNamespace(is_busy=False)
     host._accept_plugin_text = lambda text: True
     manager = PluginManager(host, [ROOT/'plugins'])
+    writer_action = next(a for a in manager.menu.actions() if a.data() == 'promotional-writer')
     with patch('writer_core.settings.Path.home', return_value=tmp_path):
-        manager.menu.actions()[0].trigger()
+        writer_action.trigger()
     dialog = manager.dialogs['promotional-writer']
     assert dialog.isVisible() and not dialog.panel.is_busy
-    manager.menu.actions()[0].trigger()
+    writer_action.trigger()
     assert manager.dialogs['promotional-writer'] is dialog
     dialog.panel.thread = object()
     with patch.object(dialog.panel, 'cancel') as cancel:
@@ -109,7 +110,7 @@ def test_menu_reuses_dialog_and_cancel_prevents_busy_close(qt_app, tmp_path):
     dialog.panel.thread = None
     manager.close_all()
     assert not dialog.isVisible()
-    manager.menu.actions()[0].trigger()
+    writer_action.trigger()
     assert dialog.isVisible()
     dialog.reject()
     assert not dialog.isVisible()
@@ -218,7 +219,7 @@ def test_success_returns_editable_unapproved_copy_and_host_block_prevents_start(
 
 def test_shipping_spec_excludes_dj_standalone():
     spec = (ROOT/'ChatterboxStudio.spec').read_text()
-    assert "for folder in ('promotional-writer', 'script-prep')" in spec
+    assert "for folder in ('promotional-writer', 'script-prep', 'long-text-batch')" in spec
     assert "'writer_core.setup_dialog'" in spec
     assert "project / 'plugins' / 'dj-writer'" not in spec
 

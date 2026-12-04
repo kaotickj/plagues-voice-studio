@@ -42,7 +42,7 @@ def verify(exe: Path):
             relative=source.relative_to(ROOT/'src')
             bundled=internal/'rocm_source'/relative
             compared['rocm_source/'+str(relative)]=bundled.is_file() and bundled.read_bytes()==source.read_bytes()
-    for folder in ('promotional-writer','script-prep'):
+    for folder in ('promotional-writer','script-prep','long-text-batch'):
         for source in (ROOT/'plugins'/folder).rglob('*'):
             if source.is_file() and source.suffix in ('.py','.json','.svg') and source.name!='build_plugin.py':
                 relative=source.relative_to(ROOT/'plugins')

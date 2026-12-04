@@ -34,3 +34,16 @@ Engines and Export Library. Finished effect copies retain the source frame
 count and never replace dry recordings. About now exposes a formatted,
 accessible Credits & Licenses tab and a registry-backed diagnostic list;
 packaged notices distinguish optional runtime, checkpoint and application terms.
+
+## Long Text Batch plugin (2026-12-04)
+
+Added a reviewable Chatterbox batch planner and Plugins → Long Text Batch.
+The host reuses its sequential queue and normal generation metadata. Batch jobs
+snapshot the active model, voice, narration profile, output format and explicit
+GPU processor. No automatic CPU fallback is allowed for this plugin. Part budgets
+are applied after text preparation; source order, app directives and native cues
+are retained. External ROCm's 1,000-character ceiling remains in force. Jobs write
+separate numbered files in a new directory; the current editor and any existing
+exports stay untouched. No research execution or policy change. See README for use
+and tests/test_batch_narration.py for deterministic qualification. AI assistance:
+ChatGPT.

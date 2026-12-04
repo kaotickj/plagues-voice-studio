@@ -39,6 +39,17 @@ need reconciliation and qualification. See [current release gates](RELEASE_READI
 [RC2](RELEASE_NOTES_1.0.0rc2.md) and [RC1 notes](RELEASE_NOTES_1.0.0rc1.md)
 retain their version-specific evidence.
 
+**Long Text Batch:** open **Plugins → Long Text Batch** and paste a manuscript, open
+a UTF-8 text file, or copy the Narration Studio editor. In Narration Studio choose
+a Chatterbox model, voice, output format and explicit GPU processor first. Preview
+the numbered parts, then choose **Add to queue** or **Generate this batch**. The
+latter runs only those parts. Outputs are ordered `part-001`, `part-002`, etc. in
+one new folder. It keeps the original manuscript untouched and carries narration
+directives across part boundaries. Cancel from the Queue tab; finished audio stays
+on disk and unstarted parts stay queued. External ROCm limits each prepared part to
+1,000 characters. This plugin does not use the separate Voice Engines tab (Bark,
+MOSS, and the other optional engines), and does not join the files.
+
 **Writer plugin:** source builds now include **Plugins → Promotional Writer** for
 generic ad copy, promotions, announcements and custom writing. It uses a separate
 local writing model and sends reviewed text to Narration Studio. The Goodneighbor

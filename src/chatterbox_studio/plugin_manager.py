@@ -32,6 +32,8 @@ class PluginContext:
     data_dir: Path
     can_generate: object
     handoff: object
+    plan_narration_batch: object = None
+    queue_narration_batch: object = None
 
 
 def plugin_roots():
@@ -159,8 +161,8 @@ class PluginManager:
     def can_generate(self):
         if self.host.thread is not None or any(
                 getattr(getattr(self.host, name, None), 'is_busy', False)
-                for name in ('engine_lab', 'model_manager')):
-            return 'Finish Voice Studio generation or model operations before starting the writer.'
+                for name in ('engine_lab', 'model_manager', 'bethesda_tab')):
+            return 'Finish the active Voice Studio operation before starting another.'
         if self.is_busy:
             return 'Another plugin operation is still running.'
         return ''
@@ -172,7 +174,9 @@ class PluginManager:
             return dialog
         try:
             context = PluginContext(self.host, self.host.storage / 'plugins' / spec.plugin_id,
-                                    self.can_generate, self.host._accept_plugin_text)
+                                    self.can_generate, self.host._accept_plugin_text,
+                                    getattr(self.host, '_plan_narration_batch', None),
+                                    getattr(self.host, '_queue_narration_batch', None))
             panel = load_factory(spec)(context)
             if not isinstance(panel, QWidget):
                 raise ValueError('Plugin factory must return a QWidget.')

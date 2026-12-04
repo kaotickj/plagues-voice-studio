@@ -2,6 +2,8 @@
 from __future__ import annotations
 import sys
 import re
+import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from PyQt6.QtWidgets import (
 )
 from . import __version__
 from .jobs import LANGUAGES, MODEL_CHOICES, NarrationJob, is_narration_profile_supported
+from .batch_narration import make_batch_jobs, plan_batch
 from .paths import user_data_dir
 from .settings_migration import copy_legacy_settings
 from .pvs_library import CompatibleVoiceLibrary, new_export_directory, narration_basename
@@ -97,6 +100,7 @@ class MainWindow(QMainWindow):
         self.results: dict[str, str] = {}
         self.states: dict[str, str] = {}
         self.current_jobs: list[NarrationJob] = []
+        self.batch_progress_prefix = ""
         self.thread: QThread | None = None
         self.worker: RenderWorker | None = None
         self.player = QMediaPlayer(self)
@@ -831,6 +835,41 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self, "Open failed", str(exc))
 
+    def _plan_narration_batch(self, text, limit):
+        voice_id = self.voice.currentData() or ''
+        template = NarrationJob(
+            text=text, model=self.model.currentData(),
+            device=self.device.currentData(), language=self.language.currentData(),
+            rocm_python=self.rocm_python.text().strip(), rocm_overlay=self.rocm_overlay.text().strip(),
+            voice_path=self.voices.resolve(voice_id), voice_id=voice_id,
+            output_path='preview.' + self.format.currentData(), format=self.format.currentData(),
+            **self._generation_values(),
+        )
+        parts = plan_batch(template, limit)
+        # Validate every job before the user commits to creating any output.
+        make_batch_jobs(template, parts, Path('.'))
+        return replace(template, text=''), parts
+
+    def _queue_narration_batch(self, review, destination, run):
+        reason = self.plugins.can_generate()
+        if reason:
+            raise ValueError(reason)
+        template, parts = review
+        parent = destination if destination is not None else new_export_directory(self.storage)
+        jobs = make_batch_jobs(template, parts, parent)
+        prefix = datetime.now().strftime('narration-%Y%m%d-%H%M%S-')
+        if destination is None:
+            parent.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        jobs = [replace(job, output_path=str(folder / Path(job.output_path).name)) for job in jobs]
+        self.queue.extend(jobs)
+        self.states.update({job.job_id: 'Queued' for job in jobs})
+        self._refresh_queue()
+        self._log(f'Queued {len(jobs)} narration parts in {folder}')
+        if run:
+            self._start_jobs(jobs)
+        self.tabs.setCurrentIndex(1)
+
     def _save_script(self):
         filename, _ = QFileDialog.getSaveFileName(self, "Save script", "narration.txt", "Text files (*.txt)")
         if filename:
@@ -956,12 +995,17 @@ class MainWindow(QMainWindow):
 
     def _job_started(self, job_id):
         self.states[job_id] = "Running"
+        self.batch_progress_prefix = ""
+        if len(self.current_jobs) > 1:
+            index = next((i for i, j in enumerate(self.current_jobs, 1) if j.job_id == job_id), 0)
+            self.batch_progress_prefix = f"Job {index}/{len(self.current_jobs)} · "
+        self.progress.setFormat(self.batch_progress_prefix + "Starting…")
         self.progress.setValue(0)
         self._refresh_queue()
 
     def _on_progress(self, count, total):
         self.progress.setValue(int(100 * count / total))
-        self.progress.setFormat(f"Segment {count}/{total}, %p%")
+        self.progress.setFormat(f"{self.batch_progress_prefix}Segment {count}/{total}, %p%")
 
     def _job_finished(self, job_id, output, error):
         self.states[job_id] = "Failed" if error and error != "Cancelled" else "Cancelled" if error else "Complete"
