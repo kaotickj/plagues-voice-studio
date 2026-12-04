@@ -307,7 +307,12 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                     if (not batch.isVisible() or not batch.panel.run.isEnabled()
                             or len(batch.panel.review[1]) < 2 or window.thread is not None):
                         raise RuntimeError('Long Text Batch failed to preview without starting inference.')
-                    report['long_text_batch'] = {'planned_parts': len(batch.panel.review[1])}
+                    batch.panel.single.setChecked(True)
+                    batch.panel.preview()
+                    if 'file from' not in batch.panel.status.text() or not batch.panel.run.isEnabled():
+                        raise RuntimeError('Long Text Batch failed to preview a single joined output.')
+                    report['long_text_batch'] = {'planned_parts': len(batch.panel.review[1]),
+                                                 'single_output_preview': True}
                     batch.close()
                 finally:
                     window.model.setCurrentIndex(original_model)

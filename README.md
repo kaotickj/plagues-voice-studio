@@ -44,11 +44,15 @@ a UTF-8 text file, or copy the Narration Studio editor. In Narration Studio choo
 a Chatterbox model, voice, output format and explicit GPU processor first. Preview
 the numbered parts, then choose **Add to queue** or **Generate this batch**. The
 latter runs only those parts. Outputs are ordered `part-001`, `part-002`, etc. in
-one new folder. It keeps the original manuscript untouched and carries narration
+one new folder. Select **Single audio file** before preview to save
+one joined WAV or MP3 instead. The join uses the finished audio and does not run
+the model again. It removes intermediate WAVs only after the joined recording
+is saved. Compatible external ROCm parts share one loaded model. It keeps the
+original manuscript untouched and carries narration
 directives across part boundaries. Cancel from the Queue tab; finished audio stays
 on disk and unstarted parts stay queued. External ROCm limits each prepared part to
 1,000 characters. This plugin does not use the separate Voice Engines tab (Bark,
-MOSS, and the other optional engines), and does not join the files.
+MOSS, and the other optional engines), or process its engines.
 
 **Writer plugin:** source builds now include **Plugins → Promotional Writer** for
 generic ad copy, promotions, announcements and custom writing. It uses a separate

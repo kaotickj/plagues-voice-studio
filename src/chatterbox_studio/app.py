@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 from . import __version__
 from .jobs import LANGUAGES, MODEL_CHOICES, NarrationJob, is_narration_profile_supported
 from .batch_narration import make_batch_jobs, plan_batch
+from .batch_join import AssemblyPlan
 from .paths import user_data_dir
 from .settings_migration import copy_legacy_settings
 from .pvs_library import CompatibleVoiceLibrary, new_export_directory, narration_basename
@@ -98,6 +99,7 @@ class MainWindow(QMainWindow):
         copy_legacy_settings(self.settings, QSettings("KaotickJay", "PlaguesVoiceStudio030Experimental"))
         self.queue: list[NarrationJob] = []
         self.results: dict[str, str] = {}
+        self.batch_assemblies: dict[str, AssemblyPlan] = {}
         self.states: dict[str, str] = {}
         self.current_jobs: list[NarrationJob] = []
         self.batch_progress_prefix = ""
@@ -850,7 +852,7 @@ class MainWindow(QMainWindow):
         make_batch_jobs(template, parts, Path('.'))
         return replace(template, text=''), parts
 
-    def _queue_narration_batch(self, review, destination, run):
+    def _queue_narration_batch(self, review, destination, run, *, single=False, manuscript=""):
         reason = self.plugins.can_generate()
         if reason:
             raise ValueError(reason)
@@ -861,7 +863,13 @@ class MainWindow(QMainWindow):
         if destination is None:
             parent.mkdir(parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
-        jobs = [replace(job, output_path=str(folder / Path(job.output_path).name)) for job in jobs]
+        if single:
+            jobs = [replace(job, format='wav', output_path=str(folder / f'part-{i:03d}.wav'))
+                    for i, job in enumerate(jobs, 1)]
+            self.batch_assemblies[jobs[-1].job_id] = AssemblyPlan(
+                tuple(job.job_id for job in jobs), folder / f'narration.{template.format}', manuscript)
+        else:
+            jobs = [replace(job, output_path=str(folder / Path(job.output_path).name)) for job in jobs]
         self.queue.extend(jobs)
         self.states.update({job.job_id: 'Queued' for job in jobs})
         self._refresh_queue()
@@ -969,13 +977,14 @@ class MainWindow(QMainWindow):
             return
         self.current_jobs = jobs[:]
         self.thread = QThread(self)
-        self.worker = RenderWorker(jobs)
+        self.worker = RenderWorker(jobs, self.batch_assemblies, self.results)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.message.connect(self._log)
         self.worker.progress.connect(self._on_progress)
         self.worker.job_started.connect(self._job_started)
         self.worker.job_finished.connect(self._job_finished)
+        self.worker.batch_joined.connect(self._batch_joined)
         self.worker.done.connect(self.thread.quit)
         self.worker.done.connect(self.worker.deleteLater)
         self.thread.finished.connect(self._thread_finished)
@@ -1019,6 +1028,19 @@ class MainWindow(QMainWindow):
             self.export_browser.add_root(Path(output).parent)
         if error:
             self._log(f"{job_id[:8]}: {error}")
+        self._refresh_queue()
+
+    def _batch_joined(self, job_ids, output):
+        self.batch_assemblies.pop(job_ids[-1], None)
+        for job_id in job_ids:
+            self.results.pop(job_id, None)
+        self.results[job_ids[-1]] = output
+        self.last_output = output
+        self.effect_last.setEnabled(Path(output).suffix.lower() == ".wav")
+        self.play.setEnabled(True)
+        self.open_folder.setEnabled(True)
+        self.export_browser.add_root(Path(output).parent)
+        self._log(f"Saved combined narration: {output}")
         self._refresh_queue()
 
     def _thread_finished(self):

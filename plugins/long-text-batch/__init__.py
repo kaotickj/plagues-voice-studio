@@ -1,7 +1,7 @@
 """Long text review panel; actual rendering stays in the host's queue."""
 from pathlib import Path
 
-from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
+from PyQt6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
                              QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 _MAX_BYTES = 1_000_000
@@ -52,6 +52,10 @@ class BatchPanel(QWidget):
         self.parts.setReadOnly(True)
         self.parts.setAccessibleName("Numbered parts preview")
         body.addWidget(self.parts, 1)
+        self.single = QCheckBox("Single audio file")
+        self.single.setToolTip("Join finished parts into one recording. If the batch is interrupted, finished WAV parts are kept.")
+        self.single.toggled.connect(self.invalidate)
+        body.addWidget(self.single)
         self.status = QLabel()
         self.status.setWordWrap(True)
         body.addWidget(self.status)
@@ -107,7 +111,9 @@ class BatchPanel(QWidget):
         template, parts = self.review
         self.parts.setPlainText("\n\n".join(f"Part {i:03d} · {len(part):,} characters\n{part}"
                             for i, part in enumerate(parts, 1)))
-        self.status.setText(f"{len(parts)} {template.format.upper()} file(s) · {template.model} · "
+        output = (f"1 {template.format.upper()} file from {len(parts)} parts" if self.single.isChecked()
+                  else f"{len(parts)} {template.format.upper()} file(s)")
+        self.status.setText(f"{output} · {template.model} · "
                             f"{template.voice_id or 'built-in voice'} · {template.device.upper()}. "
                             "Your source text is unchanged.")
         self.enqueue.setEnabled(True)
@@ -121,7 +127,8 @@ class BatchPanel(QWidget):
             if current != self.review:
                 self.invalidate()
                 raise ValueError("Narration settings changed. Preview the parts again.")
-            self.context.queue_narration_batch(current, self.destination, run)
+            self.context.queue_narration_batch(current, self.destination, run,
+                single=self.single.isChecked(), manuscript=self.source.toPlainText())
         except (ValueError, OSError) as exc:
             self.status.setText(str(exc))
             return

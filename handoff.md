@@ -47,3 +47,19 @@ separate numbered files in a new directory; the current editor and any existing
 exports stay untouched. No research execution or policy change. See README for use
 and tests/test_batch_narration.py for deterministic qualification. AI assistance:
 ChatGPT.
+
+## Joined narration and warm ROCm batch execution (2026-12-04)
+
+Long Text Batch optionally streams completed PCM parts into one WAV or encodes
+the complete recording once for MP3. The original manuscript is saved in the
+combined sidecar. Interim WAVs remain when the batch or join is interrupted;
+they are discarded only after the complete audio and sidecar are published.
+External ROCm keeps one isolated child/model warm across compatible consecutive
+parts in the same output folder. Every completed part still requires fresh
+HIP/Torch forward and vocoder evidence, a matching manuscript snapshot and an
+exclusive output publish. The parent retains the per-part time bound and owns
+cleanup on error or cancellation. No CPU fallback or GPU scheduling change.
+Software qualification covers exact PCM ordering, one MP3 encode, incomplete
+parts, cancellation, and the warm-process protocol with simulated inference.
+The queue is still session-only. No new research results or benchmarks.
+AI assistance: ChatGPT.

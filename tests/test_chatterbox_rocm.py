@@ -76,28 +76,44 @@ def protocol(tmp_path, monkeypatch):
             sys.path.insert(0, data['source_root'])
             from dataclasses import asdict
             from chatterbox_studio.jobs import NarrationJob
-            candidate = NarrationJob(**data['job'])
-            if {mode!r} == 'hang':
-                time.sleep(30)
-            if {mode!r} == 'crash':
-                Path(data['proof_path']).write_text(json.dumps({{'phase':'synthetic GPU evidence before failure'}}))
-                raise RuntimeError('synthetic child failure')
-            audio = Path(data['work']) / 'render.wav'
-            with wave.open(str(audio), 'wb') as stream:
-                stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(8000)
-                stream.writeframes(b'\\x00\\x01' * 80)
-            metadata = dict(candidate.as_json(), text=candidate.text, prepared_text=candidate.render_text,
-                effective_settings=candidate.effective_settings(), generation_kwargs=candidate.generation_kwargs(),
-                render_plan=[asdict(step) for step in candidate.render_steps()])
-            audio.with_suffix('.json').write_text(json.dumps(metadata))
-            runtime = dict(actual_backend='rocm', hip_version='software-fixture', actual_device='cuda:0', cpu_fallback=False,
-                engine_source_sha256=hashlib.sha256((Path(data['source_root'])/'chatterbox_studio/engine.py').read_bytes()).hexdigest(),
-                dsp_evidence={{name:dict(device='cuda:0',gpu_outputs=1) for name in ('_stft','_istft')}},
-                module_parameters={{name:dict(gpu_parameters=1, non_gpu_parameters=0) for name in ('t3','s3gen','ve')}},
-                forward_evidence={{name:dict(gpu_tensor_seen=True) for name in ('t3','s3gen')}})
-            if {mode!r} == 'cpu': runtime['actual_backend']='cpu'
-            if {mode!r} == 'collision': Path(candidate.output_path).with_suffix('.json').write_text('{{"foreign":true}}')
-            Path(sys.argv[2]).write_text(json.dumps(dict(ok=True,runtime=runtime)))
+            response = Path(sys.argv[2])
+            root = data.get('session_root')
+            while True:
+                candidate = NarrationJob(**data['job'])
+                if {mode!r} == 'hang':
+                    time.sleep(30)
+                if {mode!r} == 'crash':
+                    Path(data['proof_path']).write_text(json.dumps({{'phase':'synthetic GPU evidence before failure'}}))
+                    raise RuntimeError('synthetic child failure')
+                audio = Path(data['work']) / 'render.wav'
+                with wave.open(str(audio), 'wb') as stream:
+                    stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(8000)
+                    stream.writeframes(b'\\x00\\x01' * 80)
+                metadata = dict(candidate.as_json(), text=candidate.text, prepared_text=candidate.render_text,
+                    effective_settings=candidate.effective_settings(), generation_kwargs=candidate.generation_kwargs(),
+                    render_plan=[asdict(step) for step in candidate.render_steps()])
+                audio.with_suffix('.json').write_text(json.dumps(metadata))
+                runtime = dict(actual_backend='rocm', hip_version='software-fixture', actual_device='cuda:0', cpu_fallback=False,
+                    engine_source_sha256=hashlib.sha256((Path(data['source_root'])/'chatterbox_studio/engine.py').read_bytes()).hexdigest(),
+                    dsp_evidence={{name:dict(device='cuda:0',gpu_outputs=1) for name in ('_stft','_istft')}},
+                    module_parameters={{name:dict(gpu_parameters=1, non_gpu_parameters=0) for name in ('t3','s3gen','ve')}},
+                    forward_evidence={{name:dict(gpu_tensor_seen=True) for name in ('t3','s3gen')}})
+                if {mode!r} == 'cpu': runtime['actual_backend']='cpu'
+                if {mode!r} == 'collision': Path(candidate.output_path).with_suffix('.json').write_text('{{"foreign":true}}')
+                runtime.update(session_pid=os.getpid(), model_load_count=1)
+                temporary = response.with_suffix('.tmp')
+                temporary.write_text(json.dumps(dict(ok=True,runtime=runtime)))
+                os.replace(temporary, response)
+                if not root:
+                    break
+                if {mode!r} == 'warm_stop':
+                    break
+                command = Path(root) / 'next.json'
+                while not command.is_file(): time.sleep(.02)
+                message = json.loads(command.read_text())
+                command.unlink()
+                data = json.loads(Path(message['request']).read_text())
+                response = Path(message['response'])
             '''))
     configure()
     monkeypatch.setattr(rocm, 'runtime_paths', lambda _: (Path(sys.executable), tmp_path / 'overlay', runner, source))
@@ -289,3 +305,33 @@ def test_bootstrap_parent_identity_mismatch_stops_before_model_import(tmp_path):
                             capture_output=True, text=True, timeout=5)
     assert result.returncode != 0 and 'parent exited' in result.stderr
     assert not response.exists()
+
+
+def test_two_rocm_parts_share_one_process_and_model(tmp_path, protocol):
+    from chatterbox_studio.worker import RenderWorker
+    a = job(tmp_path, job_id='first')
+    b = replace(a, job_id='second', text='Another part.', output_path=str(tmp_path/'second.wav'))
+    worker = RenderWorker([a,b])
+    events = []
+    worker.job_finished.connect(lambda *values: events.append(values))
+    worker.run()
+    assert [e[0] for e in events] == ['first', 'second']
+    assert not any(e[2] for e in events)
+    runtime = [json.loads(Path(e[1]).with_suffix('.json').read_text())['runtime'] for e in events]
+    assert len({r['session_pid'] for r in runtime}) == 1
+    assert [r['model_load_count'] for r in runtime] == [1,1]
+    with pytest.raises(ProcessLookupError): os.kill(runtime[0]['session_pid'], 0)
+    assert len(list((tmp_path/'.pvs-rocm-diagnostics').glob('*/process.json'))) == 1
+
+
+def test_rocm_cancellation_preserves_first_part_and_does_not_reload(tmp_path, protocol):
+    from chatterbox_studio.worker import RenderWorker
+    a = job(tmp_path, job_id='first')
+    b = replace(a, job_id='second', text='Another part.', output_path=str(tmp_path/'second.wav'))
+    worker = RenderWorker([a,b])
+    worker.job_finished.connect(lambda *_: worker.cancel())
+    worker.run()
+    assert Path(a.output_path).is_file()
+    assert not Path(b.output_path).exists()
+    receipt = json.loads(next((tmp_path/'.pvs-rocm-diagnostics').glob('*/process.json')).read_text())
+    with pytest.raises(ProcessLookupError): os.kill(receipt['pid'], 0)
