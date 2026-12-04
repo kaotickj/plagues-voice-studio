@@ -88,3 +88,50 @@ def test_native_session_uses_one_launch_and_exact_reference(tmp_path, monkeypatc
         assert record["runtime"]["actual_device"] == "Vulkan0"
         assert record["runtime"]["conditioning"]["exact_transcript_used"]
     assert len(commands) == 1
+
+def test_batch_window_reference_controls(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from PyQt6.QtWidgets import QApplication
+    from chatterbox_studio.app import MainWindow
+    from chatterbox_studio import reference_transcripts as notes
+    monkeypatch.setattr(notes, "_settings", lambda: QSettings(
+        str(tmp_path/"transcripts.ini"), QSettings.Format.IniFormat))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path/"config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path/"data"))
+    app = QApplication.instance() or QApplication([])
+    host = MainWindow()
+    monkeypatch.setattr(batch.n, "validate_native_configuration", lambda *a: {})
+    spec = next(x for x in host.plugins.specs if x.plugin_id == "long-text-batch")
+    dialog = host.plugins.open(spec)
+    panel = dialog.panel
+    panel.engine.setCurrentIndex(panel.engine.findData("qwen3"))
+    path = tmp_path/"ref.wav"
+    ref_wav(path)
+    panel.reference.setText(str(path))
+    panel.load_reference_text()
+    assert panel.reference_text.toPlainText() == "" and panel.play_reference.isEnabled()
+    play = Mock()
+    monkeypatch.setattr(panel.reference_player, "play", play)
+    panel.play_reference.click()
+    play.assert_called_once_with()
+    assert panel.reference_player.source().toLocalFile() == str(path)
+    panel.reference_text.setPlainText("The words in the clip.")
+    panel.save_reference_text()
+    panel.reference_text.setPlainText("The corrected words.")
+    panel.save_reference_text()
+    panel.reference.clear()
+    panel.reference.setText(str(path))
+    panel.load_reference_text()
+    assert panel.reference_text.toPlainText() == "The corrected words."
+    panel.destination = tmp_path
+    panel.source.setPlainText("The separate manuscript. " * 30)
+    panel.limit.setValue(200)
+    panel.preview()
+    assert panel.run.isEnabled(), panel.status.text()
+    panel.enqueue.click()
+    assert len(host.queue) > 1 and host.thread is None
+    assert {j.request()["ref_text"] for j in host.queue} == {"The corrected words."}
+    assert all("corrected" not in j.text and j.device == "vulkan" for j in host.queue)
+    dialog.close()
+    host.close()
