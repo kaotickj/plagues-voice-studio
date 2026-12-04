@@ -39,7 +39,13 @@ class BatchPanel(QWidget):
         self.qwen_language.addItems(("English", "Spanish", "French", "German", "Italian",
                                      "Chinese", "Japanese", "Korean", "Russian", "Portuguese"))
         form.addRow("&Language", self.qwen_language)
+        self.saved_reference = QComboBox()
+        self.saved_reference.setAccessibleName("Saved voice reference")
+        self.saved_reference.addItem("Choose a saved voice…", "")
+        self.saved_reference.activated.connect(self.choose_saved_reference)
+        form.addRow("&Saved voice", self.saved_reference)
         self.reference = QLineEdit()
+        self.reference.setPlaceholderText("Choose a saved voice above or browse for an audio file.")
         self.reference.setAccessibleName("Reference audio file")
         browse = QPushButton("Browse…")
         browse.clicked.connect(self.choose_reference)
@@ -134,17 +140,55 @@ class BatchPanel(QWidget):
     def engine_changed(self):
         enabled = self.engine.currentData() == "qwen3"
         self.qwen.setVisible(enabled)
+        if enabled:
+            self.refresh_saved_references()
         self.limit.setMaximum(1000 if enabled else 5000)
         if not enabled:
             self.reference_player.stop()
         self.invalidate()
 
+    def refresh_saved_references(self):
+        library = self.context.parent.voices
+        self.saved_reference.clear()
+        self.saved_reference.addItem("Choose a saved voice…", "")
+        current = Path(self.reference.text().strip()).expanduser()
+        match = 0
+        for voice in library.list_voices():
+            self.saved_reference.addItem(voice["name"], voice["id"])
+            path = library.resolve(voice["id"])
+            if path and current.is_file() and Path(path).resolve() == current.resolve():
+                match = self.saved_reference.count() - 1
+        self.saved_reference.setCurrentIndex(match)
+
+    def choose_saved_reference(self, index):
+        voice_id = self.saved_reference.itemData(index)
+        if not voice_id:
+            return
+        path = self.context.parent.voices.resolve(voice_id)
+        if not path or not Path(path).is_file():
+            self.saved_reference.setCurrentIndex(0)
+            self.status.setText("That saved voice is not available. Choose another voice or browse for a clip.")
+            return
+        if self.set_reference(path):
+            self.saved_reference.setCurrentIndex(index)
+
+    def set_reference(self, filename):
+        path = Path(filename).expanduser()
+        if not path.is_file() or path.suffix.lower() not in (".wav", ".mp3", ".flac", ".ogg"):
+            self.status.setText("Choose an available WAV, MP3, FLAC, or OGG reference.")
+            return False
+        self.reference.setText(str(path.resolve()))
+        self.reference.setCursorPosition(0)
+        self.load_reference_text()
+        return True
+
     def choose_reference(self):
-        filename, _ = QFileDialog.getOpenFileName(self, "Choose voice reference", self.reference.text(),
-                                                  "Audio (*.wav *.mp3 *.flac *.ogg)")
-        if filename:
-            self.reference.setText(filename)
-            self.load_reference_text()
+        current = Path(self.reference.text().strip()).expanduser()
+        start = str(current.parent) if current.is_file() else str(Path.home())
+        filename, _ = QFileDialog.getOpenFileName(self, "Choose voice reference", start,
+                                                  "Audio (*.wav *.mp3 *.flac *.ogg);;All files (*)")
+        if filename and self.set_reference(filename):
+            self.refresh_saved_references()
 
     def reference_changed(self):
         self.reference_player.stop()
@@ -153,6 +197,7 @@ class BatchPanel(QWidget):
         if not valid or path.resolve() != self._reference_loaded:
             self._reference_loaded = None
             self.reference_text.clear()
+        self.saved_reference.setCurrentIndex(0)
         self.play_reference.setEnabled(valid)
         self.invalidate()
 

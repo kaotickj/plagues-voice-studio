@@ -108,8 +108,13 @@ def test_batch_window_reference_controls(tmp_path, monkeypatch):
     panel.engine.setCurrentIndex(panel.engine.findData("qwen3"))
     path = tmp_path/"ref.wav"
     ref_wav(path)
-    panel.reference.setText(str(path))
-    panel.load_reference_text()
+    monkeypatch.setattr(host.voices, "list_voices", lambda: [{"name": "Sample voice", "id": "sample"}])
+    monkeypatch.setattr(host.voices, "resolve", lambda key: str(path) if key == "sample" else "")
+    panel.refresh_saved_references()
+    index = panel.saved_reference.findData("sample")
+    panel.saved_reference.setCurrentIndex(index)
+    panel.saved_reference.activated.emit(index)
+    assert panel.reference.text() == str(path)
     assert panel.reference_text.toPlainText() == "" and panel.play_reference.isEnabled()
     play = Mock()
     monkeypatch.setattr(panel.reference_player, "play", play)
@@ -121,8 +126,11 @@ def test_batch_window_reference_controls(tmp_path, monkeypatch):
     panel.reference_text.setPlainText("The corrected words.")
     panel.save_reference_text()
     panel.reference.clear()
-    panel.reference.setText(str(path))
-    panel.load_reference_text()
+    from PyQt6.QtWidgets import QFileDialog, QPushButton
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(path), "Audio"))
+    next(b for b in panel.findChildren(QPushButton) if b.text() == "Browse…").click()
+    assert panel.reference.text() == str(path)
+    assert panel.saved_reference.currentData() == "sample"
     assert panel.reference_text.toPlainText() == "The corrected words."
     panel.destination = tmp_path
     panel.source.setPlainText("The separate manuscript. " * 30)

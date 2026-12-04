@@ -54,7 +54,8 @@ on disk and unstarted parts stay queued. External ROCm limits each prepared part
 1,000 characters.
 
 For **Qwen3-TTS**, select the Native Vulkan GPU option in Long Text Batch,
-then choose the model, language, and reference audio there. **Play Reference**
+then choose the model, language, and reference audio there. Pick an imported
+clip under **Saved voice**, or use **Browse…** for another audio file. **Play Reference**
 lets you listen while editing the separate transcript field. The transcript
 is optional and should match the clip, not the manuscript. **Save Reference
 Transcript** saves or updates it locally for those exact audio bytes; saving

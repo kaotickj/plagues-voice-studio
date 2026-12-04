@@ -92,3 +92,10 @@ transcripts follow the audio content, including byte-identical library imports.
 A synthetic two-part protocol smoke verified native exports and physical GPU
 placement, not speech quality. Python Qwen batch is out of scope. AI assistance:
 ChatGPT.
+
+### Qwen reference selection follow-up
+
+The initial batch dialog only accepted a typed path or file picker. Add a
+saved-voice choice backed by the existing local voice library and use the same
+population and transcript reload path for both saved voices and Browse.
+AI assistance: ChatGPT.
