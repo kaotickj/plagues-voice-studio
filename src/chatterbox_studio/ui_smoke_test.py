@@ -411,6 +411,12 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 help_logo = help_center.findChild(QLabel, 'help_logo')
                 if help_logo is None or help_logo.pixmap().isNull():
                     raise RuntimeError('Help logo missing from frozen package.')
+                from .help_center import TOPICS
+                guidance = dict((title, html) for title, _tags, html in TOPICS)
+                if ('Reference transcript' not in guidance.get('Choosing a voice reference', '')
+                        or 'longer than two minutes' not in guidance.get('Voice effects and Recent Generations', '')):
+                    raise RuntimeError('Reference selection and long-audio effects Help was not packaged.')
+                report['audio_help_topics'] = True
                 help_search = help_center.findChild(QLineEdit)
                 if help_search is None:
                     raise RuntimeError('Help search field missing.')

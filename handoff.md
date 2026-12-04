@@ -77,3 +77,8 @@ local settings, filters unavailable files at startup, and recovers qualifying
 older entries in the default export directory on first upgrade. No model runs,
 source recordings copied into history, model settings changed, or research
 results advanced. AI assistance: ChatGPT.
+
+The r7 build includes searchable Help topics on reference selection, supplying
+the Qwen Base transcript, applying effects to loaded audio, handling long WAVs,
+and how Recent Generations retains path references across restarts. The initial
+archive without the Help update was superseded before delivery.

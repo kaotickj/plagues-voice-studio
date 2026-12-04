@@ -112,3 +112,10 @@ def test_export_help_uses_current_widget_labels(help_widget, monkeypatch, tmp_pa
     finally:
         browser.close()
         host.close()
+
+def test_reference_selection_and_long_audio_effects_topics_are_searchable():
+    from chatterbox_studio.help_center import TOPICS, matched_topic_indices
+    ref = [TOPICS[i][0] for i in matched_topic_indices('reference transcript')]
+    fx = [TOPICS[i][0] for i in matched_topic_indices('effects longer than two minutes')]
+    assert 'Choosing a voice reference' in ref
+    assert 'Voice effects and Recent Generations' in fx
