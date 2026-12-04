@@ -398,6 +398,14 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                     raise RuntimeError('About credits and diagnostics tabs missing.')
                 if not about_dialog.isVisible():
                     raise RuntimeError('About dialog failed its third open.')
+                credits = about_dialog.credits.toPlainText()
+                if not all(name in credits for name in ('Credits & Licenses', 'Bark Large',
+                                                         'MOSS VoiceGenerator', 'IndexTTS 2.5')):
+                    raise RuntimeError('Installed Credits & Licenses readout is incomplete.')
+                if not window.effect_last or not all(window.export_browser.effect_choice.findText(name) >= 0
+                                                       for name in ('God', 'Ghost', 'Telephone')):
+                    raise RuntimeError('Chatterbox export effect controls are missing.')
+
                 about_dialog.close()
                 QTimer.singleShot(400, app.quit)
                 if app.exec() != 0:

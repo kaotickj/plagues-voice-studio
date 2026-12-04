@@ -94,13 +94,15 @@ def write_file(path: Path, text: str, mode: int = 0o644) -> None:
     path.chmod(mode)
 
 
-def package(app: Path, output: Path) -> Path:
+def package(app: Path, output: Path, *, debian_revision: int = 1) -> Path:
     app, output = app.resolve(), output.resolve()
     validate_app(app)
     if output.is_relative_to(app):
         raise ValueError('Output directory must be outside the application payload')
     version = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
-    version_deb = debian_version(version)
+    if debian_revision < 1:
+        raise ValueError("Debian package revision must be positive")
+    version_deb = debian_version(version).rsplit("-", 1)[0] + f"-{debian_revision}"
     provenance = app / 'BUILD-INFO.json'
     if not provenance.is_file():
         raise ValueError('Package the tested portable onedir with BUILD-INFO.json first')
@@ -170,5 +172,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--debian-revision', type=int, default=1)
     args = parser.parse_args()
-    package(args.app, args.output)
+    package(args.app, args.output, debian_revision=args.debian_revision)
