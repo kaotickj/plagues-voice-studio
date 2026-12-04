@@ -15,7 +15,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .moss_presets import MOSS_PRESETS, matching_moss_preset
-from .voice_effects import EFFECTS
+from .voice_effects import AUDIO_FILTER, AUDIO_SUFFIXES, EFFECTS
+from .recording_history import RecordingHistory, read_sidecar
+from .pvs_library import new_export_directory
 
 from .optional_engines import (
     ENGINES, KOKORO_VOICES, EngineRegistry, CharacterStore, EngineError, EngineCancelled,
@@ -49,9 +51,9 @@ class OptionalEngineWorker(QObject):
         try:
             if self.effect:
                 from .voice_effects import apply_voice_effect, VoiceEffectCancelled
-                source,effect,amount=self.effect
+                source,effect,amount,*destination=self.effect
                 start=monotonic()
-                try: output=apply_voice_effect(source,effect,amount,self.cancel_event)
+                try: output=apply_voice_effect(source,effect,amount,self.cancel_event,*destination)
                 except VoiceEffectCancelled:
                     self.message.emit('Cancelled. The original recording was not changed.')
                     return
@@ -102,6 +104,10 @@ class EngineLab(QWidget):
         self.refresh_voices()
         self.refresh_profiles()
         self._engine_changed()
+        self.history = RecordingHistory(getattr(host,'settings',None))
+        if self.history.settings is not None:
+            self.history.restore_default(new_export_directory(host.storage), self._recording_labels)
+        self._restore_history()
 
     def _build(self):
         outer = QVBoxLayout(self)
@@ -317,10 +323,10 @@ class EngineLab(QWidget):
         slayout.addLayout(actions)
         layout.addWidget(script)
 
-        results = QGroupBox('4. Recordings and comparison')
+        results = QGroupBox('4. Recent Generations and loaded audio')
         result_layout = QVBoxLayout(results)
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(['Engine', 'Model', 'Render time', 'WAV recording'])
+        self.table.setHorizontalHeaderLabels(['Engine / source', 'Model / effect', 'Render time', 'Recording'])
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -330,6 +336,7 @@ class EngineLab(QWidget):
         result_layout.addWidget(self.table)
         buttons = QHBoxLayout()
         recording_actions = [
+            ('Load audio…', self.load_audio),
             ('Play selected', self.play_selected),
             ('Stop playback', self.host.player.stop),
             ('Open exports folder', self.open_folder),
@@ -357,7 +364,7 @@ class EngineLab(QWidget):
         self.effect_amount.setAccessibleName('Voice effect strength')
         fx.addWidget(self.effect_amount)
         self.apply_effect=QPushButton('Save effect copy')
-        self.apply_effect.setToolTip('Apply to the selected PCM WAV without changing it. No model is run.')
+        self.apply_effect.setToolTip('Save an effect WAV from the selected audio. The original is unchanged and no model is run.')
         self.apply_effect.setEnabled(False)
         self.apply_effect.clicked.connect(self.apply_selected_effect)
         self.table.itemSelectionChanged.connect(self._refresh_effect_action)
@@ -879,27 +886,86 @@ class EngineLab(QWidget):
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
-    def _generation_result(self, engine: str, output: str, elapsed: float):
-        row = self.table.rowCount(); self.table.insertRow(row)
-        from json import loads
-        sidecar = Path(output).with_suffix('.json')
-        model = loads(sidecar.read_text(encoding='utf-8')).get('model', '') if sidecar.is_file() else ''
-        metadata = loads(sidecar.read_text(encoding='utf-8')) if sidecar.is_file() else {}
-        model_label = model.rsplit('/', 1)[-1]
+    @staticmethod
+    def _recording_labels(metadata, engine=None):
+        engine = engine or metadata.get('engine')
+        model = metadata.get('model')
+        model_label = model.rsplit('/', 1)[-1] if isinstance(model,str) else ''
+        effect = metadata.get('effect')
+        if isinstance(effect, str) and effect in EFFECTS:
+            return 'Voice effect', EFFECTS[effect]
+        if engine == 'chatterbox':
+            return 'Chatterbox', model_label or ('Joined narration' if metadata.get('joined_parts') else '')
+        if not isinstance(engine,str) or engine not in ENGINES:
+            return '', ''
         if engine == 'kokoro':
-            model_label += ' / ' + KOKORO_VOICES[metadata['preset_voice']][0]
-            backend = metadata.get('runtime', {}).get('backend')
+            voice = metadata.get('preset_voice')
+            if isinstance(voice,str) and voice in KOKORO_VOICES:
+                model_label += ' / ' + KOKORO_VOICES[voice][0]
+            runtime = metadata.get('runtime')
+            backend = runtime.get('backend') if isinstance(runtime,dict) else None
             if backend:
                 model_label += ' / ' + ('DirectML' if backend == 'directml' else 'CPU')
         elif metadata.get('backend') == 'native_vulkan':
             model_label += ' / Native Vulkan0'
-        for col, val in enumerate((ENGINES[engine]['label'], model_label, f'{elapsed:.1f}s', str(output))):
+        return ENGINES[engine]['label'], model_label
+
+    def _restore_history(self):
+        for entry in reversed(self.history.records):
+            if Path(entry.path).is_file():
+                self._add_recording_row(entry.path, entry.engine, entry.model, entry.elapsed, select=False)
+        if self.table.rowCount():
+            self.table.selectRow(self.table.rowCount()-1)
+
+    def _add_recording_row(self, output, engine_label, model='', elapsed='', *, select=True):
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for col,val in enumerate((engine_label, model, elapsed, str(output))):
             item = QTableWidgetItem(val)
-            if col == 3: item.setData(Qt.ItemDataRole.UserRole, str(output))
+            if col == 3:
+                item.setData(Qt.ItemDataRole.UserRole, str(output))
             self.table.setItem(row, col, item)
-        self.table.selectRow(row)
+        if select:
+            self.table.selectRow(row)
+
+    def remember_recording(self, output, engine_label, model='', elapsed='', *, select=False):
+        record = self.history.add(output, engine_label, model, elapsed)
+        if record is None:
+            return
+        self._remove_recording_rows({record.path})
+        self._add_recording_row(record.path, engine_label, model, elapsed, select=select)
+        if self.table.rowCount() > 100:
+            self.table.removeRow(0)
+
+    def _remove_recording_rows(self, paths):
+        for row in range(self.table.rowCount()-1, -1, -1):
+            item = self.table.item(row,3)
+            if item and item.data(Qt.ItemDataRole.UserRole) in paths:
+                self.table.removeRow(row)
+
+    def forget_recordings(self, paths):
+        full = {str(Path(path).absolute()) for path in paths}
+        self.history.forget(full)
+        self._remove_recording_rows(full)
+
+    def load_audio(self):
+        filename, _ = QFileDialog.getOpenFileName(self, 'Load audio for effects', '', AUDIO_FILTER)
+        if filename:
+            path = Path(filename).absolute()
+            if path.suffix.lower() not in AUDIO_SUFFIXES or not path.is_file():
+                QMessageBox.information(self, 'Load audio', 'Choose a readable local audio file.')
+                return
+            # Imported originals are references, not newly generated recordings.
+            self._remove_recording_rows({str(path)})
+            self._add_recording_row(path, 'Loaded audio')
+            if self.table.rowCount() > 100:
+                self.table.removeRow(0)
+
+    def _generation_result(self, engine: str, output: str, elapsed: float):
+        label, model = self._recording_labels(read_sidecar(output), engine)
+        self.remember_recording(output, label, model, f'{elapsed:.1f}s', select=True)
         self.host.export_browser.add_root(Path(output).parent)
-        self._diagnostic_message(f'Generated {Path(output).name} with {ENGINES[engine]["label"]}')
+        self._diagnostic_message(f'Generated {Path(output).name} with {label}')
 
     def _failure(self, error: str):
         self._diagnostic_message('Voice engine failed. See the diagnostic log; other engines remain unaffected.')
@@ -925,26 +991,25 @@ class EngineLab(QWidget):
         return self.thread is not None
 
     def _refresh_effect_action(self):
-        source=self.selected_path()
-        self.apply_effect.setEnabled(self.thread is None and source is not None and source.suffix.lower()=='.wav')
+        source = self.selected_path()
+        self.apply_effect.setEnabled(self.thread is None and source is not None and
+                                     source.suffix.lower() in AUDIO_SUFFIXES and source.is_file())
 
     def apply_selected_effect(self):
-        source=self.selected_path()
-        if source and source.is_file() and source.suffix.lower()=='.wav':
-            self._start(effect=(source,self.effect_choice.currentData(),self.effect_amount.value()/100))
+        source = self.selected_path()
+        if source and source.is_file() and source.suffix.lower() in AUDIO_SUFFIXES:
+            request = (source, self.effect_choice.currentData(), self.effect_amount.value()/100)
+            label = self.table.item(self.table.currentRow(),0)
+            if label and label.text() == 'Loaded audio':
+                request += (new_export_directory(self.host.storage),)
+            self._start(effect=request)
         else:
-            QMessageBox.information(self,'Select audio','Select a completed WAV recording first.')
+            QMessageBox.information(self, 'Select audio', 'Select or load an audio recording first.')
 
-    def _effect_saved(self,effect,output,elapsed):
-        row=self.table.rowCount()
-        self.table.insertRow(row)
-        for col,value in enumerate(('Voice effect',EFFECTS[effect],f'{elapsed:.1f}s',output)):
-            item=QTableWidgetItem(value)
-            if col==3:item.setData(Qt.ItemDataRole.UserRole,output)
-            self.table.setItem(row,col,item)
-        self.table.selectRow(row)
+    def _effect_saved(self, effect, output, elapsed):
+        self.remember_recording(output, 'Voice effect', EFFECTS[effect], f'{elapsed:.1f}s', select=True)
         self.host.export_browser.add_root(Path(output).parent)
-        self._diagnostic_message('Saved the effect copy. The original WAV is unchanged.')
+        self._diagnostic_message('Saved the effect copy. The original audio is unchanged.')
 
     def selected_path(self) -> Path | None:
         row = self.table.currentRow()

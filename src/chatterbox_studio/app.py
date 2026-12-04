@@ -22,6 +22,7 @@ from . import __version__
 from .jobs import LANGUAGES, MODEL_CHOICES, NarrationJob, is_narration_profile_supported
 from .batch_narration import make_batch_jobs, plan_batch
 from .batch_join import AssemblyPlan
+from .voice_effects import AUDIO_SUFFIXES
 from .paths import user_data_dir
 from .settings_migration import copy_legacy_settings
 from .pvs_library import CompatibleVoiceLibrary, new_export_directory, narration_basename
@@ -338,7 +339,10 @@ class MainWindow(QMainWindow):
         self.preview_voice = QPushButton("Listen")
         self.preview_voice.clicked.connect(self._preview_voice)
         voice_layout.addWidget(add_voice)
+        self.effect_reference = QPushButton("Add effect to reference")
+        self.effect_reference.clicked.connect(self._effect_reference_audio)
         voice_layout.addLayout(row(self.preview_voice, self.remove_voice))
+        voice_layout.addWidget(self.effect_reference)
         self.voice_hint = QLabel("Use 6–20 seconds of clean speech from a voice you own or have permission to clone.")
         self.voice_hint.setWordWrap(True)
         self.voice_hint.setStyleSheet("color: #a9bba9;")
@@ -709,6 +713,7 @@ class MainWindow(QMainWindow):
         has_voice = bool(selected and self.voices.resolve(selected))
         self.remove_voice.setEnabled(has_voice and not str(selected).startswith(('legacy:', 'stable:')))
         self.preview_voice.setEnabled(has_voice)
+        self.effect_reference.setEnabled(has_voice)
 
     def _speak_as(self):
         if (self.thread is not None or self.plugins.is_busy or any(
@@ -726,6 +731,12 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._play_file(path)
+
+    def _effect_reference_audio(self):
+        path = self.voices.resolve(self.voice.currentData() or "")
+        if path and self.export_browser.load_audio_path(path):
+            self.tabs.setCurrentWidget(self.export_browser)
+            self.export_browser.effect_choice.setFocus()
 
     def _add_voice(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose reference voice", "", "Audio (*.wav *.flac *.ogg *.mp3)")
@@ -1021,25 +1032,28 @@ class MainWindow(QMainWindow):
         if output:
             self.results[job_id] = output
             self.last_output = output
-            self.effect_last.setEnabled(Path(output).suffix.lower() == ".wav")
+            self.effect_last.setEnabled(Path(output).suffix.lower() in AUDIO_SUFFIXES)
             self.play.setEnabled(True)
             self.open_folder.setEnabled(True)
             # Newly generated files may be outside the current Export Library root.
             self.export_browser.add_root(Path(output).parent)
+            job = next((job for job in self.queue if job.job_id == job_id), None)
+            self.engine_lab.remember_recording(output, 'Chatterbox', job.model if job else '')
         if error:
             self._log(f"{job_id[:8]}: {error}")
         self._refresh_queue()
 
     def _batch_joined(self, job_ids, output):
         self.batch_assemblies.pop(job_ids[-1], None)
-        for job_id in job_ids:
-            self.results.pop(job_id, None)
+        parts = [self.results.pop(job_id, '') for job_id in job_ids]
+        self.engine_lab.forget_recordings(p for p in parts if p and not Path(p).exists())
         self.results[job_ids[-1]] = output
         self.last_output = output
-        self.effect_last.setEnabled(Path(output).suffix.lower() == ".wav")
+        self.effect_last.setEnabled(Path(output).suffix.lower() in AUDIO_SUFFIXES)
         self.play.setEnabled(True)
         self.open_folder.setEnabled(True)
         self.export_browser.add_root(Path(output).parent)
+        self.engine_lab.remember_recording(output, "Chatterbox", "Joined narration")
         self._log(f"Saved combined narration: {output}")
         self._refresh_queue()
 

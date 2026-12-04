@@ -63,3 +63,17 @@ Software qualification covers exact PCM ordering, one MP3 encode, incomplete
 parts, cancellation, and the warm-process protocol with simulated inference.
 The queue is still session-only. No new research results or benchmarks.
 AI assistance: ChatGPT.
+
+## Loaded audio effects and persistent Recent Generations (2026-12-04)
+
+Voice Engines and Export Library now accept existing local audio files for
+effects without importing or changing them. The Narration Studio reference
+selector can send its sample directly to effects. Non-PCM inputs use local
+FFmpeg with a fixed audio demuxer; the DSP streams bounded PCM blocks and keeps
+cross-block tails, so the former 120-second cap is removed (standard WAV size
+still applies). Effects publish a separate WAV and provenance only. Recent
+Generations remembers up to 100 output paths and display fields in the existing
+local settings, filters unavailable files at startup, and recovers qualifying
+older entries in the default export directory on first upgrade. No model runs,
+source recordings copied into history, model settings changed, or research
+results advanced. AI assistance: ChatGPT.

@@ -63,8 +63,8 @@ def test_cancel_or_bad_format_leaves_no_files(tmp_path):
     cancelled=Event();cancelled.set()
     with pytest.raises(VoiceEffectCancelled):
         apply_voice_effect(wav,"demonic",cancelled=cancelled)
-    bad=make_pcm(tmp_path/"bad.wav",width=1)
-    with pytest.raises(VoiceEffectError,match="16-bit"):
+    bad=tmp_path/"bad.wav"; bad.write_bytes(b"Broken WAV")
+    with pytest.raises(VoiceEffectError,match="decode"):
         apply_voice_effect(bad,"robotic")
     with pytest.raises(VoiceEffectError):
         apply_voice_effect(wav,"robotic",float("nan"))

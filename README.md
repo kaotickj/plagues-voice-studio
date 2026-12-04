@@ -54,6 +54,14 @@ on disk and unstarted parts stay queued. External ROCm limits each prepared part
 1,000 characters. This plugin does not use the separate Voice Engines tab (Bark,
 MOSS, and the other optional engines), or process its engines.
 
+**Audio effects and Recent Generations:** Use **Load audio…** in Voice
+Engines or Export Library to apply effects to an existing audio file. In
+Narration Studio, **Add effect to reference** uses the selected voice-library
+sample. The effect saves a new WAV, not a replacement. Common formats like
+MP3, FLAC, Ogg/Opus and M4A decode locally; effects do not run speech models.
+Recent Generations restores completed outputs across restarts without copying
+their files.
+
 **Writer plugin:** source builds now include **Plugins → Promotional Writer** for
 generic ad copy, promotions, announcements and custom writing. It uses a separate
 local writing model and sends reviewed text to Narration Studio. The Goodneighbor

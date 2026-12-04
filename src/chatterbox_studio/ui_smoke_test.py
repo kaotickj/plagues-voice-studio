@@ -389,6 +389,11 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 lab.engine.setCurrentIndex(lab.engine.findData('moss'))
                 if lab.moss_preset.isHidden() or lab.moss_preset.count()!=9 or lab.backend.currentData()!='moss_vulkan':
                     raise RuntimeError('MOSS presets or reviewed Vulkan controls failed to switch.')
+                if not (window.export_browser.load.text() == 'Load audio…' and
+                        window.effect_reference.text() == 'Add effect to reference' and
+                        lab.history.settings is window.settings):
+                    raise RuntimeError('Loaded audio effects and persistent history are missing.')
+                report['loaded_audio_and_history'] = True
                 if any(lab.effect_choice.findData(key) < 0 for key in ('robotic', 'demonic', 'god', 'ghost', 'telephone')):
                     raise RuntimeError('Non-destructive effects are missing.')
                 lab.engine.setCurrentIndex(lab.engine.findData('qwen3'))
