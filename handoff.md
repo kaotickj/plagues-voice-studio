@@ -19,3 +19,7 @@ Voice Studio remains active research and development within the audio research p
 ## Linux engine integration (2026-12-04)
 
 Preserve the installed Linux lineage, including Speak As and the countdown. Bark Large, MOSS VoiceGenerator, presets and non-destructive effects are additive. Existing model and plugin settings remain available; model browsing does not start a second background job. Packaging and installed acceptance remain separate from source integration. AI assistance: ChatGPT.
+
+## User documentation checkpoint (2026-12-04)
+
+README leads with the creator’s showcase and distinguishes publicly downloadable RC1 from the RC4 development source reviewed at 907acdf. It links installation, engine setup, and release qualification. The wiki refresh is a separate Git repository and requires separate publication verification. Documentation only; no application, packaging, release, license, or research changes. AI assistance: ChatGPT.
