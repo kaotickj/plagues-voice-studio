@@ -1,17 +1,8 @@
-# Plague's Voice Studio — RC4 development
+# Plague’s Voice Studio
 
-**Current source:** `feature/linux-bethesda-export` includes RC4 narration,
-Linux Bethesda export, and the newer **Speak As** workflow with optional
-Seed-VC/direct conversion. The application version remains `1.0.0rc4`.
-The curated application source at `e799e06` passed **905 tests and 17 subtests,
-with three skips**, in isolated Python 3.12 testing. Later changes update
-documentation only. This is development-source qualification, not a stable
-release or proof of a matching Windows/Linux installer.
+**Local AI voice production for narration, character dialogue, game modding, and audio research.** Created by **Kaotick Jay**.
 
-**Downloads checked November 15, 2026:** the newest published Voice Studio
-release is still **v1.0.0rc1**, marked prerelease. RC2 has an older Windows
-installer in an unpublished draft. **No installer was built for the latest
-feature push, and no RC4 or stable release is published.**
+## Watch the showcase
 
 | Available public package | Status and source boundary |
 | --- | --- |
@@ -188,145 +179,35 @@ Qwen3-TTS and IndexTTS run in external Python environments. Alpha 2 prevents the
 - **A/B comparison**, rendering the same passage with both configured optional engines sequentially; measured rendering time, WAV outputs, playback and integration with the existing Bethesda exporter.
 - **Separate app identity**, settings, installation, user data and export folder. Existing v0.2.x and v0.1.x voice references can be selected read-only.
 - Process cancellation, JSON sidecar metadata and built-in configuration/probe validation.
+[![Watch the Plague’s Voice Studio showcase on YouTube](https://i.ytimg.com/vi/gLOMB5sPNbQ/hqdefault.jpg)](https://www.youtube.com/watch?v=gLOMB5sPNbQ)
 
-**Scope:** Real Windows speech generation and WAV export have been reported working for Qwen3-TTS Base 0.6B and IndexTTS 2.5. Qwen3 1.7B and other acceleration configurations are not separately verified by this statement. Protocol unit tests still use a mock subprocess and do not replace clean-install/hardware testing. CPU synthesis can be slower than accelerated inference. External engine libraries and their weights are not redistributed.
+[**Watch: Local AI Voice Cloning, Game Modding & Audio Research**](https://www.youtube.com/watch?v=gLOMB5sPNbQ) · [**Download**](https://github.com/kaotickj/plagues-voice-studio/releases/tag/v1.0.0rc1) · [**Quickstart**](https://github.com/kaotickj/plagues-voice-studio/wiki/Quickstart) · [**User guide**](https://github.com/kaotickj/plagues-voice-studio/wiki)
 
-Read **[OPTIONAL_ENGINES.md](OPTIONAL_ENGINES.md)** before setting up extra models. It includes the official upstream links, Windows installation scripts and license warnings.
+## Choose the right version
 
-## Existing features retained
+| What you want | Where to start |
+| --- | --- |
+| An installer | [v1.0.0rc1 public prerelease](https://github.com/kaotickj/plagues-voice-studio/releases/tag/v1.0.0rc1): Windows x64 setup/portable and separately qualified x86-64 Linux portable/Debian packages. Use the checksums for your asset. |
+| Newer features | The default branch is **1.0.0rc4 development source**. It is not the RC1 download. No public RC4 installer or stable 1.0 release was verified in this repository as of December 4, 2026. |
+| A specific model or platform | Read [supported versions](https://github.com/kaotickj/plagues-voice-studio/wiki/Supported-Versions), [engine setup](OPTIONAL_ENGINES.md), and [Linux setup](LINUX.md). |
 
-- Chatterbox Nano, Turbo, Original English and Multilingual V3, unchanged Narration Studio generation pipeline.
-- Source text import/export, markup (`[pause]`, `[rate]`, `[volume]`, `[emphasis]`) in Chatterbox narration, WAV/MP3, batch queue.
-- Persistent saved voice references and an Export Library with playback of older recordings, script preview and Copy Script from matching JSON metadata.
-- **Windows only:** Bethesda project mappings, LIP/XWM/FUZ production, and optional direct game/mod installation using locally supplied Windows conversion tools. Linux builds omit these production controls and retain ordinary WAV/MP3 export. Game plugin files are never edited.
-- Dark-green branded PyQt6 GUI, searchable Help center, About/Credits/Diagnostics, and Windows frozen runtime & Qt smoke tests.
+The standard packages omit model weights and optional runtimes. Set up one model and generate a short test before starting a long project. The showcase demonstrates the project, not every feature in RC1.
 
-## Shared AI library and user data
+## Workflows
 
-The shared root is **`%LOCALAPPDATA%\PlaguedAI`** on Windows. Models, writing runtimes and voice references are shared across the tools, while Studio state lives in `apps/voice-studio` and DJ Writer state in `apps/dj-writer`. On Linux the root is `$XDG_DATA_HOME/PlaguedAI` (default `~/.local/share/PlaguedAI`). `PLAGUED_AI_HOME` overrides the shared root.
+- **Narration Studio:** Chatterbox Nano, Turbo, Original English, and Multilingual V3. Review the render plan, audition a passage, and queue jobs with their own voice and export settings.
+- **Voice Engines:** use a configured Qwen3-TTS or IndexTTS runtime with reference audio, or use Kokoro’s built-in presets. The current source adds **experimental Bark Large** with compatible history prompts, and **experimental MOSS VoiceGenerator** for text-described voices on Linux Vulkan.
+- **Voice performance:** [Speak As](SPEAK_AS.md) converts short microphone takes using a configured runtime. Development builds also provide [non-destructive effect copies](OPTIONAL_ENGINES.md#voice-design-presets-and-effect-copies).
+- **Game dialogue:** prepare Fallout 4 and Skyrim assets using separately installed Bethesda tools. See [Linux/Wine setup](BETHESDA_LINUX.md) and [export qualification](BETHESDA_RELEASE_CHECK.md).
+- **Script tools:** [Promotional Writer](plugins/promotional-writer/README.md) and [Script Prep](plugins/script-prep/). DJ Writer is a separate companion.
 
-See [SHARED_AI_STORAGE.md](SHARED_AI_STORAGE.md) for the layout, explicit audit/migration scripts, hash-verified deduplication and compatibility links. The tools preserve voice IDs and existing model paths. Installed speech-engine Python environments stay at their original locations. Distinct speech and writing models remain separate; identical immutable files can share one physical copy.
+Use references you own or have permission to use. Models and optional runtimes have their own terms. See the [license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and [binary distribution notes](BINARY_LICENSE.md).
 
-Studio preserves its KaotickJay/PlaguesVoiceStudio settings identity and existing export locations. Legacy portable state can be copied on first launch, excluding heavy model/runtime directories. For a fully consolidated existing installation, close the tools and run the documented migration scripts before launching the updated builds.
+## Setup and support
 
-## Separate environments and data
+- [Installation and platforms](https://github.com/kaotickj/plagues-voice-studio/wiki/Installation-and-Platforms) · [Shared model and voice storage](SHARED_AI_STORAGE.md) · [IndexTTS setup](INDEXTTS_INSTALLATION.md)
+- [Assistive speech](ASSISTIVE_SPEECH.md) · [Seed-VC setup and limits](SEED_VC.md) · [Plugin architecture](plugins/PLUGIN_ARCHITECTURE.md)
+- [Release readiness](RELEASE_READINESS.md) · [Build validation](BUILD_VALIDATION.md) · [Roadmap](ROADMAP.md)
+- [Report an issue](https://github.com/kaotickj/plagues-voice-studio/issues) · [Support the project](https://github.com/sponsors/kaotickj)
 
-| | Previous stable v0.2.4 | v0.3.0 multi-engine build |
-|---|---|---|
-| Executable | `PlaguesVoiceStudio024.exe` | `PlaguesVoiceStudio030Experimental.exe` |
-| Data | `%LOCALAPPDATA%\PlaguesVoiceStudio-v021` | `%LOCALAPPDATA%\PlaguedAI\apps\voice-studio` |
-| Settings | `KaotickJay/PlaguesVoiceStudio021` | `KaotickJay/PlaguesVoiceStudio` (previous values preserved) |
-| Windows installation | Stable app folder | `Plague's Voice Studio 0.3` (existing installation directory retained) |
-| Voices | Writable stable v0.2.x | New imports writable; stable v0.2.x and v0.1.x read-only |
-| Models | Chatterbox | Same Chatterbox core, optional Qwen/Index in separate Python processes |
-
-Stable Bethesda project profiles are **not automatically imported**, preventing modifications to the stable data store. Recreate v0.3 mappings or manually back up/import compatible profiles only after verifying them.
-
-## Distribution editions
-
-**Standard Windows release: Slim/model-on-demand.** The automatic GitHub Actions build now uses `-Slim`. It packages the application and required Python libraries **without any Chatterbox model weight files**, even if the build checkout already contains `models/`. Install Voice Studio, open **Model Manager**, and download/validate the Chatterbox models you actually need. Qwen3 and IndexTTS require independently configured Python environments and their own models.
-
-**Optional Full Offline edition:** `powershell -ExecutionPolicy Bypass -File .\\scripts\\build_windows.ps1 -FullOffline` still bundles every Chatterbox model. This may produce a multi-gigabyte installer beyond GitHub Releases' per-file asset limit; distribute it separately after size and license checks. It does not bundle Qwen3/IndexTTS.
-
-**Build Slim locally:**
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\\scripts\\build_windows.ps1 -Slim
-```
-
-The slim build fails if accidentally bundled speech weight files are found in its output. No model weights are downloaded just to build the slim installer.
-
-## Linux test build and Debian installer
-
-A native x86-64 Linux portable workflow is available for testing on Debian 13,
-built on Ubuntu 24.04. It includes the Studio GUI and generic plugins, with
-CPU PyTorch and model-on-demand setup. Download the tarball/checksums from the
-[Linux build workflow](https://github.com/kaotickj/plagues-voice-studio/actions/workflows/linux-build.yml).
-The same workflow also builds a **Debian 13 amd64 `.deb` installer**, with an
-application-menu entry and declared audio/Qt system dependencies. Download the
-`PlaguesVoiceStudio-Linux-amd64-Installer` artifact and verify its checksums before
-installing. Neither format bundles model weights or optional engine runtimes;
-install/reinstall/removal preserves per-user models, voices and settings.
-See [LINUX.md](LINUX.md) for system packages, extraction, launch and acceptance
-limits. Linux engine inference is being validated separately from Windows.
-For Bethesda tool acquisition, Debian Wine dependencies and per-game export setup,
-see [BETHESDA_LINUX.md](BETHESDA_LINUX.md).
-
-## Building on Windows
-
-The [Windows build workflow](https://github.com/kaotickj/plagues-voice-studio/actions/workflows/windows-build.yml)
-runs on application changes to `main`, `develop`, `release/**` and version tags.
-The validated Windows CPU toolchain uses **Python 3.12** and the immutable
-`requirements-release.txt` snapshot. The normal workflow builds a model-on-demand
-portable ZIP and a single-file installer; it does not bundle speech/writer weights.
-
-```powershell
-./scripts/build_windows.ps1 -Slim
-```
-
-Git and internet are required for initial dependency installation. Inno Setup 6
-is required for the installer; use `-SkipInstaller` for a portable-only build.
-Use `-SkipDependencies` only with a matching, already prepared build environment.
-Every release build checks dependency consistency, runs the complete regression
-suite and exercises the actual frozen runtime and GUI/plugin menu before packaging.
-
-The installed-application acceptance script uses a separate test-only AppId:
-
-```powershell
-./scripts/test_installer.ps1 -SourceDirectory 'dist/PlaguesVoiceStudio030Experimental'
-```
-
-It tests install, reinstall, repeated installed startup, uninstall and preservation
-of seeded data/user-plugin files. Production Actions also install the real setup
-on a fresh Windows runner and verify its runtime and GUI before publishing.
-
-Tagged versions such as `v1.0.0rc2` run the Windows release pipeline; authorized manual release runs provide the Linux packages. Ordinary main-branch or documentation pushes do not start an application build. The Windows pipeline retains all installer acceptance gates and prepares a draft; the release is published only after both platforms' tested installer binaries and distinct checksum manifests are attached. Published assets include the Windows portable ZIP/setup EXE and Linux portable tarball/DEB.
-The size gate rejects files at or above 2 GiB and never splits the installer into
-disks. Full-offline editions require separate size/license validation and hosting.
-
-The legacy executable filename and default installation directory retain `030`
-and `Experimental` for upgrade compatibility. The visible version is 1.0.0rc2;
-AppData and QSettings identities remain permanent and unversioned. No engine
-runtime or large model folder is moved. Actual new-candidate engine inference and
-in-game Bethesda acceptance remain separate manual gates.
-
-## Qwen3-TTS Base 1.7B cache verification
-
-The creator has reported successful **1.7B cache checks**; actual candidate speech generation still needs validation. The official repository is several gigabytes, including a large weight file and a separate speech tokenizer. The Model Manager previously considered any Hugging Face cached *revision* sufficient evidence of model availability, even if needed files were absent. The improved check now opens the cached snapshot offline and verifies the main model and tokenizer files exist and are nonempty. The download task reports free disk space on the cache volume and confirms required files before recording success.
-
-A failed 1.7B download still needs its diagnostic log reviewed; network interruptions, partial files, free disk space, Hugging Face cache/Xet behavior, and engine dependency compatibility may be involved. No cache or user model is deleted automatically. 0.6B stays supported.
-
-## Model Manager: install models from the GUI
-
-The **Model Manager** tab installs official Hugging Face model weights without requiring users to run model-download commands manually. Six model choices are available:
-
-- Chatterbox Nano, Turbo, Original English and Multilingual V3.
-- Qwen3-TTS Base 0.6B and 1.7B.
-
-Choose a model, review its local status and select **Download selected model**. The operation runs in the background, shows log messages and supports Stop. Chatterbox transfers stop between individual files; Qwen transfers can terminate the isolated download subprocess. Partially downloaded files can generally be reused after restarting.
-
-**Where files go:** Chatterbox weights are saved in the current user's application data under `models/<model-id>`, and Narration Studio automatically prefers validated downloaded weights to bundled files. Qwen weights go into the Hugging Face cache associated with the selected Qwen Python interpreter. **Check Qwen cache** detects a cached snapshot; only an actual generation confirms model inference. Existing Qwen caches are reused.
-
-**Qwen runtime remains separate:** The Model Manager downloads model weights but does not install Python 3.12, `qwen-tts`, or a compatible PyTorch build. Configure the Qwen interpreter under **Voice Engines** first. IndexTTS 2.5 is supported through Voice Engines but remains outside the managed model list. No model is silently downloaded merely by opening Model Manager. Model downloads require network access and enough free disk space.
-
-## Support Project Development
-
-Plague's Voice Studio is independently developed by **Kaotick Jay**. If you would like to support maintenance, bug fixes, documentation, and continued development, contributions are voluntary:
-
-- [GitHub Sponsors](https://github.com/sponsors/kaotickj)
-- [Patreon](https://www.patreon.com/KaotickJay)
-- [PayPal](https://paypal.me/kaotickj)
-
-The links are also available under **Help → Support Project Development** in the application. The sponsor information is maintained in [`.github/FUNDING.yml`](.github/FUNDING.yml).
-
-## Licensing
-
-MIT applies to original project code subject to the included `LICENSE`. Windows GUI binaries include GPL PyQt6 and are distributed under GPL v3; see [BINARY_LICENSE.md](BINARY_LICENSE.md) for the full-license location and corresponding source directions. Chatterbox is by Resemble AI. Optional engines have their own terms; IndexTTS 2.5 uses a **Bilibili Model Use License Agreement**. Optional speech/writing engine weights and runtimes are not bundled in the standard slim package. See `THIRD_PARTY_NOTICES.md` and upstream model cards before redistributing model bundles.
-
-## Speak As
-
-The main app now includes **Speak as…** beside the reference-voice selector, with Seed-VC V1 F0-auto or Chatterbox direct audio conversion, permanent Save WAV, playback and warm-model reuse. Seed uses an explicitly configured external runtime and models; see [Seed setup and licensing](SEED_VC.md). IndexTTS transcription/re-synthesis remains an alternate; conversion may change performance details. See [Speak As setup, controls and verification scope](SPEAK_AS.md).
-
-### Assistive speech companion (Linux development)
-
-The optional [assistive companion](ASSISTIVE_SPEECH.md) prepares typed or recorded phrases and sends them through a temporary selectable PipeWire microphone. It preserves the existing Studio workflow. Continuous real-time conversion is not implemented.
+See the [previous detailed README](https://github.com/kaotickj/plagues-voice-studio/blob/907acdfe2b9cd487983144167d701cea792bdfa8/README.md) for historical build recipes. The in-app updater checks for newer stable releases. It does not install them or promote release candidates as stable updates.

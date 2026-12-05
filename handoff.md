@@ -99,3 +99,6 @@ The initial batch dialog only accepted a typed path or file picker. Add a
 saved-voice choice backed by the existing local voice library and use the same
 population and transcript reload path for both saved voices and Browse.
 AI assistance: ChatGPT.
+## User documentation checkpoint (2026-12-04)
+
+README leads with the creator’s showcase and distinguishes publicly downloadable RC1 from the RC4 development source reviewed at 907acdf. It links installation, engine setup, and release qualification. The wiki refresh is a separate Git repository and requires separate publication verification. Documentation only; no application, packaging, release, license, or research changes. AI assistance: ChatGPT.
