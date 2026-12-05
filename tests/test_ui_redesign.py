@@ -19,8 +19,8 @@ def test_about_dialog_imports_qdialog_and_uses_nonmodal_show():
     assert 'Copy diagnostics' in module
     assert 'Voice Engines' in module
     assert 'IndexTTS 2.5' in module
-    assert 'has been verified working on the creator' in module
-    assert 'separate Python environment' in module
+    assert 'Bilibili Model Use License' in module
+    assert 'installed separately.' in module
 
 
 def test_help_topics_are_searchable_without_models_or_network():
@@ -52,7 +52,8 @@ def test_engine_lab_promotes_qwen_without_changing_settings_paths():
     engine = (SRC / 'engine_lab.py').read_text(encoding='utf-8')
     assert 'self.tabs.addTab(self.engine_lab, "Voice Engines")' in app
     assert 'VOICE ENGINES' in engine
-    assert 'Qwen3-TTS, IndexTTS 2.5 and Kokoro' in engine
+    assert 'Qwen3-TTS, IndexTTS 2.5, Kokoro' in engine
+    assert 'experimental Bark plus MOSS VoiceGenerator' in engine
     assert 'independent runtimes and shared model storage' in engine
     assert 'Python remains the default.' in engine
     assert 'PlaguesVoiceStudio030Experimental' in app

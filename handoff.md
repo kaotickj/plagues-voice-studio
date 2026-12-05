@@ -20,6 +20,85 @@ Voice Studio remains active research and development within the audio research p
 
 Preserve the installed Linux lineage, including Speak As and the countdown. Bark Large, MOSS VoiceGenerator, presets and non-destructive effects are additive. Existing model and plugin settings remain available; model browsing does not start a second background job. Packaging and installed acceptance remain separate from source integration. AI assistance: ChatGPT.
 
+## Effects for Chatterbox exports
+
+Export Library can apply an effect to a supported WAV without any association
+with an engine-history row. Narration Studio can select its last WAV in that
+library. The same offline effect and worker preserve the original recording;
+output is saved as a new WAV beside the source, with a provenance receipt.
+
+## Effects and credits update
+
+Added God, Ghost and Telephone to the shared offline effects used by Voice
+Engines and Export Library. Finished effect copies retain the source frame
+count and never replace dry recordings. About now exposes a formatted,
+accessible Credits & Licenses tab and a registry-backed diagnostic list;
+packaged notices distinguish optional runtime, checkpoint and application terms.
+
+## Long Text Batch plugin (2026-12-04)
+
+Added a reviewable Chatterbox batch planner and Plugins → Long Text Batch.
+The host reuses its sequential queue and normal generation metadata. Batch jobs
+snapshot the active model, voice, narration profile, output format and explicit
+GPU processor. No automatic CPU fallback is allowed for this plugin. Part budgets
+are applied after text preparation; source order, app directives and native cues
+are retained. External ROCm's 1,000-character ceiling remains in force. Jobs write
+separate numbered files in a new directory; the current editor and any existing
+exports stay untouched. No research execution or policy change. See README for use
+and tests/test_batch_narration.py for deterministic qualification. AI assistance:
+ChatGPT.
+
+## Joined narration and warm ROCm batch execution (2026-12-04)
+
+Long Text Batch optionally streams completed PCM parts into one WAV or encodes
+the complete recording once for MP3. The original manuscript is saved in the
+combined sidecar. Interim WAVs remain when the batch or join is interrupted;
+they are discarded only after the complete audio and sidecar are published.
+External ROCm keeps one isolated child/model warm across compatible consecutive
+parts in the same output folder. Every completed part still requires fresh
+HIP/Torch forward and vocoder evidence, a matching manuscript snapshot and an
+exclusive output publish. The parent retains the per-part time bound and owns
+cleanup on error or cancellation. No CPU fallback or GPU scheduling change.
+Software qualification covers exact PCM ordering, one MP3 encode, incomplete
+parts, cancellation, and the warm-process protocol with simulated inference.
+The queue is still session-only. No new research results or benchmarks.
+AI assistance: ChatGPT.
+
+## Loaded audio effects and persistent Recent Generations (2026-12-04)
+
+Voice Engines and Export Library now accept existing local audio files for
+effects without importing or changing them. The Narration Studio reference
+selector can send its sample directly to effects. Non-PCM inputs use local
+FFmpeg with a fixed audio demuxer; the DSP streams bounded PCM blocks and keeps
+cross-block tails, so the former 120-second cap is removed (standard WAV size
+still applies). Effects publish a separate WAV and provenance only. Recent
+Generations remembers up to 100 output paths and display fields in the existing
+local settings, filters unavailable files at startup, and recovers qualifying
+older entries in the default export directory on first upgrade. No model runs,
+source recordings copied into history, model settings changed, or research
+results advanced. AI assistance: ChatGPT.
+
+The r7 build includes searchable Help topics on reference selection, supplying
+the Qwen Base transcript, applying effects to loaded audio, handling long WAVs,
+and how Recent Generations retains path references across restarts. The initial
+archive without the Help update was superseded before delivery.
+
+## Qwen Long Text Batch and reference transcripts (2026-12-04)
+
+Added Qwen Base 0.6B/1.7B through the reviewed Native Vulkan runtime, leaving
+the Chatterbox path intact. Runtime reference selection, playback and exact
+transcript editing are separate from the manuscript. Optional local reference
+transcripts follow the audio content, including byte-identical library imports.
+A synthetic two-part protocol smoke verified native exports and physical GPU
+placement, not speech quality. Python Qwen batch is out of scope. AI assistance:
+ChatGPT.
+
+### Qwen reference selection follow-up
+
+The initial batch dialog only accepted a typed path or file picker. Add a
+saved-voice choice backed by the existing local voice library and use the same
+population and transcript reload path for both saved voices and Browse.
+AI assistance: ChatGPT.
 ## User documentation checkpoint (2026-12-04)
 
 README leads with the creator’s showcase and distinguishes publicly downloadable RC1 from the RC4 development source reviewed at 907acdf. It links installation, engine setup, and release qualification. The wiki refresh is a separate Git repository and requires separate publication verification. Documentation only; no application, packaging, release, license, or research changes. AI assistance: ChatGPT.

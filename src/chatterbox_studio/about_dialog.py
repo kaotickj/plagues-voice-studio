@@ -25,6 +25,7 @@ def _assets(name: str) -> Path:
 def diagnostics_text() -> str:
     """Unprivileged local diagnostic info, nothing identifying or secret."""
     from .model_downloads import MODELS, has_required_files, installed_model_directory
+    from .optional_engines import ENGINES
     installed = bundled_models_dir()
     models = ('nano', 'turbo', 'english', 'multilingual-v3')
     state = []
@@ -38,8 +39,9 @@ def diagnostics_text() -> str:
         f'Platform: {platform.system()} {platform.release()}',
         f'Python: {platform.python_version()}',
         f'Frozen executable: {bool(getattr(sys, "frozen", False))}',
-        'Speech engines: Chatterbox, Qwen3-TTS, IndexTTS 2.5 and Kokoro.',
-        'Qwen3, IndexTTS and Kokoro use separate Python runtimes; no external engine packages bundled.',
+        'Chatterbox choices: ' + ', '.join(MODELS[k].label for k in models) + '.',
+        'Supported optional choices (not an installation check):',
+        *(f'  {engine["label"]}: {", ".join(engine["models"])}' for engine in ENGINES.values()),
         'Existing shared/legacy/bundled Chatterbox model checks:', *state,
         'Core Chatterbox supports Torch CPU/GPU and explicit external AMD ROCm; core Vulkan is unsupported.',
         'External ROCm uses its own approved Python/overlay and must prove HIP GPU execution for each recording.',
@@ -99,59 +101,63 @@ class AboutDialog(QDialog):
         self.overview = QTextBrowser()
         self.overview.setOpenExternalLinks(True)
         self.overview.setHtml('''<h3>What it does</h3>
-<p>Plague's Voice Studio supports <b>Chatterbox</b>, <b>Qwen3-TTS</b>, and
-<b>IndexTTS 2.5</b> and <b>Kokoro</b> speech synthesis. Generate local voice recordings,
-manage reusable voice references and character profiles, and audition finished audio.</p>
-<p>Chatterbox Narration Studio offers script markup, narration jobs and batch production
-with WAV/MP3 export. Choose <b>Voice Engines</b> to use Qwen3-TTS or IndexTTS 2.5
-with independently configured Python runtimes. Both offer reference-voice WAV generation,
-per-engine settings, metadata and live diagnostics. Both have produced working audio on
-the creator's Windows installation.</p>
-<p><b>Kokoro</b> offers six ready-made English voices, speaking speed controls and
-DirectML GPU or CPU inference using the shared INT8 model. It does not clone reference recordings.
-Your saved reference voices remain available in the cloning engines.</p>
-<p>Browse earlier recordings in Export Library. <b>On Windows only</b>, prepare
-Fallout 4 / Skyrim LIP, XWM and FUZ voice assets using compatible external
-utilities you supply. Bethesda production controls are excluded from Linux builds;
-ordinary WAV/MP3 exports remain available. Game dialogue plugins are not edited.</p>
+<p><b>Narration Studio</b> offers Chatterbox speech, script markup, batch jobs and
+WAV/MP3 export. <b>Voice Engines</b> offers Qwen3-TTS, IndexTTS 2.5, Kokoro,
+experimental Bark Large and experimental MOSS VoiceGenerator. Optional models
+and runtimes are installed separately.</p>
+<p><b>Export Library</b> plays recordings and saves separate WAV copies with effects.
+<b>Speak As</b> also supports optional Seed-VC conversion. Bethesda export uses
+separately supplied external utilities on Windows or through Wine on Linux,
+where qualified. It does not edit game dialogue plugins.</p>
 <h3>Updates</h3><p>Select <b>Check for updates</b> in the main window to compare your version with the official GitHub stable releases. Update checks are optional. Voice Studio does not download or install updates itself and does not upload scripts, recordings or voice profiles.</p><h3>Our approach</h3><p>Local-first voice production, clear engine choices,
 reusable creative workflows, previewable exports and respect for speaker permission.
 An initial model download may require an internet connection.</p>
 <p>© 2026 Kaotick Jay. Original application.</p>''')
         tabs.addTab(self.overview, 'Overview')
 
-        credits = QTextBrowser()
-        credits.setOpenExternalLinks(True)
-        credits.setHtml('''<h3>Credits and acknowledgements</h3>
-<p><b>Application design and development:</b> Kaotick Jay.</p>
-<p><b>Chatterbox TTS:</b> Developed by Resemble AI. Its source and
-components are distributed under their respective license terms.
-<a href="https://github.com/resemble-ai/chatterbox">Visit Chatterbox upstream</a>.</p>
-<p><b>Qwen3-TTS:</b> By the Qwen team. Its integration has completed live
-Windows CPU speech generation. Its separate Python runtime and model weights
-are not redistributed here.
-<a href="https://github.com/QwenLM/Qwen3-TTS">Visit Qwen3-TTS upstream</a>.</p>
-<p><b>IndexTTS 2.5:</b> By the upstream IndexTTS authors. Local speech generation
-has been verified working on the creator's Windows machine. Install it in a
-separate Python environment and check the Bilibili Model Use License before use.
-<a href="https://github.com/index-tts/index-tts">Visit IndexTTS upstream</a>.</p>
-<p><b>Kokoro:</b> Model by hexgrad and contributors, Apache 2.0 weights.
-The optional <b>kokoro-onnx</b> runtime by thewh1teagle is MIT licensed and
-uses ONNX Runtime and eSpeak NG phonemization. Packages and weights are installed
-separately. <a href="https://github.com/thewh1teagle/kokoro-onnx">Visit kokoro-onnx</a>;
-<a href="https://huggingface.co/hexgrad/Kokoro-82M">Kokoro model card</a>.</p>
-<p><b>Qt/PyQt6:</b> Desktop user interface. PyQt6 has separate
-GPL/commercial licensing requirements.</p>
-<p><b>Bethesda export (Windows / Linux Wine):</b> Game-specific conversion utilities and
-Creation Kit resources are supplied by the user, never redistributed here.
-The supported XWM encoders are Windows programs; on Linux they run through
-a separately configured Wine/Proton environment. See the Linux dependency guide.</p>
-<p>This independent application is not affiliated with or endorsed by Resemble AI,
-Bethesda Game Studios, or their respective publishers.</p>
-<p><b>Voice permissions:</b> Only clone voices with permission. Upstream
-Chatterbox audio watermarking remains unchanged.</p>
-<p>See <code>THIRD_PARTY_NOTICES.md</code> in the application folder.</p>''')
-        tabs.addTab(credits, 'Credits & licenses')
+        self.credits = QTextBrowser()
+        self.credits.setObjectName('about_credits')
+        self.credits.setAccessibleName('Credits and Licenses')
+        self.credits.setOpenExternalLinks(True)
+        self.credits.document().setDocumentMargin(14)
+        self.credits.document().setDefaultStyleSheet(
+            'h2 { margin-top: 0px; } h3 { margin-top: 14px; } p { margin-bottom: 9px; }')
+        self.credits.setHtml("""<h2>Credits &amp; Licenses</h2>
+<p><b>Created by Kaotick Jay.</b> The original application source is MIT.
+The distributed GUI binary is GPL v3; PyQt6 and third-party terms still apply.
+<a href="https://github.com/kaotickj/plagues-voice-studio/blob/main/BINARY_LICENSE.md">Application licensing</a> ·
+<a href="https://github.com/kaotickj/plagues-voice-studio/blob/main/THIRD_PARTY_NOTICES.md">Full third-party notices</a></p>
+<h3>Narration Studio</h3>
+<p><b>Resemble AI Chatterbox:</b> Nano, Turbo, Original English and Multilingual V3.
+MIT source; see the separately distributed model cards. Upstream watermarking is retained.
+<a href="https://github.com/resemble-ai/chatterbox">Chatterbox upstream</a></p>
+<h3>Voice Engines</h3>
+<p><b>Qwen3-TTS:</b> Qwen team, 12 Hz Base 0.6B and Base 1.7B.
+See the <a href="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base">0.6B</a> and
+<a href="https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base">1.7B model cards</a>
+and <a href="https://github.com/QwenLM/Qwen3-TTS">runtime source</a>.</p>
+<p><b>IndexTTS 2.5:</b> IndexTeam and Bilibili. Check the
+<a href="https://huggingface.co/IndexTeam/IndexTTS-2.5/blob/main/LICENSE">Bilibili Model Use License</a>.</p>
+<p><b>Kokoro-82M:</b> hexgrad and contributors; the
+<a href="https://huggingface.co/hexgrad/Kokoro-82M">upstream weights</a> declare Apache 2.0.
+<a href="https://github.com/thewh1teagle/kokoro-onnx">kokoro-onnx</a> is MIT.
+ONNX Runtime and eSpeak NG retain their own terms.</p>
+<p><b>Bark Large:</b> Suno, experimental. MIT
+<a href="https://github.com/suno-ai/bark">source</a> and
+<a href="https://huggingface.co/suno/bark">checkpoint</a>. Bark uses encoded history presets,
+not raw reference WAVs.</p>
+<p><b>MOSS VoiceGenerator:</b> OpenMOSS Team, experimental. Its
+<a href="https://huggingface.co/OpenMOSS-Team/MOSS-VoiceGenerator">original model</a> declares Apache 2.0.
+The Linux Vulkan integration uses a separately supplied
+<a href="https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/main/MOSS-VoiceGenerator-GGUF">GGUF conversion</a>
+and <a href="https://github.com/0xShug0/audio.cpp">audio.cpp</a> runtime.
+Check their exact terms separately; neither is bundled.</p>
+<h3>Other tools and permissions</h3>
+<p><b>Speak As:</b> Optional <a href="https://github.com/Plachtaa/seed-vc">Seed-VC</a> is installed separately.
+<b>Bethesda export:</b> Creation Kit, FaceFX and xWMA tools are user-supplied, not redistributed.</p>
+<p>Voice Studio is an independent application. Model and runtime terms are separate.
+Only use voices and recordings you have permission to use.</p>""")
+        tabs.addTab(self.credits, 'Credits && Licenses')
 
         diagnostics = QWidget()
         diagnostics_layout = QVBoxLayout(diagnostics)

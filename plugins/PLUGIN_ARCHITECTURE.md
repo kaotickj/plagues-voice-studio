@@ -55,3 +55,11 @@ Qt's native plugin interface. A `.pyd` is a Python-specific DLL requiring a
 compatible runtime. Renaming an EXE does not create a plugin. This implementation
 uses Python/QWidget factories; no native DLL is needed or produced. Existing
 Voice Studio EXEs still require rebuilding to gain plugin API 1.
+
+## Long Text Batch
+
+The bundled Long Text Batch plugin receives optional API 1 host callbacks to
+preview Chatterbox jobs and submit them to its regular queue. It creates no
+worker and never starts inference during preview. Job cancellation, progress
+and output tracking belong to the host. Plugins that don't use the callbacks
+need no changes.

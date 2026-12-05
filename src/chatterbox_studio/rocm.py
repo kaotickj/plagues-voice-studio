@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
 import os
@@ -136,25 +136,116 @@ def publish(audio, metadata, target):
         raise
 
 
-def render_external(job, report, progress, cancelled):
-    from .engine import GenerationCancelled, local_model_path, unique_output_path
-    if cancelled():
-        raise GenerationCancelled()
-    python, overlay, runner, source = runtime_paths(job)
-    model = local_model_path(job.model)
-    if model is None:
-        raise RuntimeError('Complete existing local weights are required; external ROCm never downloads models')
-    target = unique_output_path(Path(job.output_path).expanduser())
-    target.parent.mkdir(parents=True, exist_ok=True)
-    diagnostics = target.parent / '.pvs-rocm-diagnostics' / uuid4().hex
-    diagnostics.mkdir(mode=0o700, parents=True)
-    report('Private ROCm diagnostics: ' + str(diagnostics))
-    deadline = time.monotonic() + TIME_LIMIT
-    with tempfile.TemporaryDirectory(prefix='.pvs-rocm-', dir=target.parent) as directory:
-        work = Path(directory)
-        request = work / 'request.json'
-        response = work / 'response.json'
-        log = diagnostics / 'process.log'
+def session_key(job):
+    return (job.model, job.rocm_python, job.rocm_overlay, job.rocm_gpu_lock,
+            Path(job.output_path).expanduser().absolute().parent)
+
+
+class ExternalSession:
+    """One isolated child and model for compatible parts of a queue run."""
+    def __init__(self, report, cancelled, *, keep_alive=True):
+        self.report, self.cancelled, self.keep_alive = report, cancelled, keep_alive
+        self.stack = ExitStack()
+        self.proc = None
+        self.part = 0
+        self.peak = self.log_offset = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self.stack.__exit__(*exc)
+
+    def _prepare(self, job, target, deadline):
+        from .engine import local_model_path
+        self.python, self.overlay, self.runner, self.source = runtime_paths(job)
+        self.model = local_model_path(job.model)
+        if self.model is None:
+            raise RuntimeError('Complete existing local weights are required; external ROCm never downloads models')
+        self.key = session_key(job)
+        self.diagnostics = target.parent / '.pvs-rocm-diagnostics' / uuid4().hex
+        self.diagnostics.mkdir(mode=0o700, parents=True)
+        self.report('Private ROCm diagnostics: ' + str(self.diagnostics))
+        work = Path(self.stack.enter_context(tempfile.TemporaryDirectory(
+            prefix='.pvs-rocm-', dir=target.parent)))
+        self.root = work
+        self.log = self.diagnostics / 'process.log'
+        self.stack.enter_context(gpu_lock(job.rocm_gpu_lock, self.cancelled, self.report, deadline))
+        env = os.environ.copy()
+        for key in tuple(env):
+            if key.startswith('_PYI_') or key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONEXECUTABLE',
+                'LD_LIBRARY_PATH', 'HSA_OVERRIDE_GFX_VERSION'):
+                env.pop(key, None)
+        env.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
+            HF_HOME=str(work / 'hf'), XDG_CACHE_HOME=str(work / 'cache'),
+            NUMBA_CACHE_DIR=str(work / 'numba'),
+            MIOPEN_USER_DB_PATH=str(work / 'miopen-db'), MIOPEN_CUSTOM_CACHE_DIR=str(work / 'miopen-cache'),
+            PYTORCH_KERNEL_CACHE_PATH=str(work / 'kernels'), TRITON_CACHE_DIR=str(work / 'triton'),
+            TORCHINDUCTOR_CACHE_DIR=str(work / 'inductor'), TORCH_HOME=str(work / 'torch'))
+        self.env = env
+
+    def _start(self, request, response):
+        report = self.report
+        report('External Chatterbox ROCm: existing local weights; no silent CPU fallback. GPU scheduling is manual.')
+        sink = self.stack.enter_context(self.log.open('wb'))
+        self.proc = subprocess.Popen([str(self.python), '-I', '-B', '-u', '-X', 'faulthandler', str(self.runner),
+            str(request), str(response)], stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
+            env=self.env, start_new_session=True)
+        self.stack.callback(stop_group, self.proc)
+        (self.diagnostics / 'process.json').write_text(json.dumps(dict(pid=self.proc.pid,
+            process_group=self.proc.pid, requested_backend='rocm', timeout_seconds=TIME_LIMIT,
+            ram_budget_bytes=RAM_LIMIT, model_retained_between_parts=self.keep_alive)), encoding='utf-8')
+
+    def _result(self, response, deadline):
+        from .engine import GenerationCancelled
+        while True:
+            if self.cancelled():
+                raise GenerationCancelled()
+            if time.monotonic() >= deadline - 5:
+                raise RuntimeError('External ROCm reached its per-part time bound; no output was accepted')
+            status = self.proc.poll()
+            if (self.keep_alive and response.is_file()) or status is not None:
+                break
+            self.peak = max(self.peak, group_rss(self.proc.pid))
+            if self.log.stat().st_size > 8 * 1024**2:
+                raise RuntimeError('External ROCm diagnostics exceeded the bounded log size')
+            with self.log.open(encoding='utf-8', errors='replace') as stream:
+                stream.seek(self.log_offset)
+                for line in stream.read(8192).splitlines():
+                    if line.strip():
+                        self.report(line[-500:])
+                self.log_offset = stream.tell()
+            time.sleep(.1)
+        if status or not response.is_file():
+            detail = self.log.read_text(encoding='utf-8', errors='replace')[-3000:]
+            (self.diagnostics / 'failure.json').write_text(json.dumps(dict(returncode=status,
+                sampled_group_peak_rss_bytes=self.peak, audio_accepted=False)), encoding='utf-8')
+            raise RuntimeError('External Chatterbox ROCm failed. Diagnostics: ' + str(self.diagnostics) + '\\n' + detail)
+        result = json.loads(response.read_text(encoding='utf-8'))
+        if not result.get('ok'):
+            raise RuntimeError('External Chatterbox ROCm failed: ' + str(result.get('error')))
+        return result
+
+    def render(self, job, progress):
+        from .engine import GenerationCancelled, unique_output_path
+        cancelled, report = self.cancelled, self.report
+        if cancelled():
+            raise GenerationCancelled()
+        job.validate()
+        deadline = time.monotonic() + TIME_LIMIT
+        target = unique_output_path(Path(job.output_path).expanduser())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if self.proc is None:
+            self._prepare(job, target, deadline)
+        elif self.key != session_key(job) or not self.keep_alive or self.proc.poll() is not None:
+            raise RuntimeError('The warm ROCm worker cannot accept this narration part')
+        self.part += 1
+        with tempfile.TemporaryDirectory(prefix='part-', dir=self.root) as directory:
+            work = Path(directory)
+            return self._render_part(job, target, work, deadline, progress, cancelled, report)
+
+    def _render_part(self, job, target, work, deadline, progress, cancelled, report):
+        from .engine import GenerationCancelled
         child_job = job.as_json()
         reference_sha = None
         if job.voice_path:
@@ -170,62 +261,30 @@ def render_external(job, report, progress, cancelled):
                     or hashlib.file_digest(copied, 'sha256').hexdigest() != reference_sha):
                     raise RuntimeError('Voice reference changed during snapshot; no render was started')
             child_job['voice_path'] = str(snapshot)
-        request.write_text(json.dumps({'job': job.as_json(), 'overlay': str(overlay),
-            'source_root': str(source), 'model_dir': str(model), 'work': str(work),
-            'parent_pid': os.getpid(),
-            'child_voice_path': child_job['voice_path'], 'ffmpeg': '/usr/bin/ffmpeg',
-            'proof_path': str(diagnostics / 'gpu-evidence.json')}, ensure_ascii=False), encoding='utf-8')
-        env = os.environ.copy()
-        for key in tuple(env):
-            if key.startswith('_PYI_') or key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONEXECUTABLE',
-                'LD_LIBRARY_PATH', 'HSA_OVERRIDE_GFX_VERSION'):
-                env.pop(key, None)
-        env.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1',
-            HF_HOME=str(work / 'hf'), XDG_CACHE_HOME=str(work / 'cache'),
-            NUMBA_CACHE_DIR=str(work / 'numba'),
-            MIOPEN_USER_DB_PATH=str(work / 'miopen-db'), MIOPEN_CUSTOM_CACHE_DIR=str(work / 'miopen-cache'),
-            PYTORCH_KERNEL_CACHE_PATH=str(work / 'kernels'), TRITON_CACHE_DIR=str(work / 'triton'),
-            TORCHINDUCTOR_CACHE_DIR=str(work / 'inductor'), TORCH_HOME=str(work / 'torch'))
-        report('External Chatterbox ROCm: existing local weights; no silent CPU fallback. GPU scheduling is manual.')
-        peak = 0
-        with gpu_lock(job.rocm_gpu_lock, cancelled, report, deadline) as lock:
-                if cancelled():
-                    raise GenerationCancelled()
-                with log.open('wb') as sink:
-                    proc = subprocess.Popen([str(python), '-I', '-B', '-u', '-X', 'faulthandler', str(runner), str(request), str(response)],
-                        stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
-                        env=env, start_new_session=True)
-                    try:
-                        (diagnostics / 'process.json').write_text(json.dumps(dict(pid=proc.pid, process_group=proc.pid,
-                            requested_backend='rocm', timeout_seconds=TIME_LIMIT, ram_budget_bytes=RAM_LIMIT)), encoding='utf-8')
-                        log_offset = 0
-                        while proc.poll() is None:
-                            if cancelled():
-                                raise GenerationCancelled()
-                            if time.monotonic() >= deadline - 5:
-                                raise RuntimeError('External ROCm reached the 300-second bound; no output was accepted')
-                            peak = max(peak, group_rss(proc.pid))
-                            if log.stat().st_size > 8 * 1024**2:
-                                raise RuntimeError('External ROCm diagnostics exceeded the bounded log size')
-                            with log.open(encoding='utf-8', errors='replace') as stream:
-                                stream.seek(log_offset)
-                                for line in stream.read(8192).splitlines():
-                                    if line.strip(): report(line[-500:])
-                                log_offset = stream.tell()
-                            time.sleep(.1)
-                    finally:
-                        stop_group(proc)
-        if proc.returncode or not response.is_file():
-            detail = log.read_text(encoding='utf-8', errors='replace')[-3000:]
-            (diagnostics / 'failure.json').write_text(json.dumps(dict(returncode=proc.returncode,
-                sampled_group_peak_rss_bytes=peak, audio_accepted=False)), encoding='utf-8')
-            raise RuntimeError('External Chatterbox ROCm failed; choose CPU explicitly if needed. '
-                               + 'Diagnostics: ' + str(diagnostics) + '\n' + detail)
-        result = json.loads(response.read_text(encoding='utf-8'))
-        if not result.get('ok'):
-            raise RuntimeError('External Chatterbox ROCm failed: ' + str(result.get('error')))
+
+        request = dict(job=job.as_json(), overlay=str(self.overlay), source_root=str(self.source),
+            model_dir=str(self.model), work=str(work), parent_pid=os.getpid(),
+            child_voice_path=child_job['voice_path'], ffmpeg='/usr/bin/ffmpeg',
+            proof_path=str(self.diagnostics / 'gpu-evidence.json'),
+            session_root=str(self.root) if self.keep_alive else '')
+        response = work / 'response.json'
+        request_file = work / 'request.json'
+        request_file.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
+        if self.proc is None:
+            self._start(request_file, response)
+        else:
+            report('Reusing the loaded Chatterbox ROCm model.')
+            command = work / 'command.json'
+            command.write_text(json.dumps(dict(request=str(request_file), response=str(response))), encoding='utf-8')
+            os.replace(command, self.root / 'next.json')
+        result = self._result(response, deadline)
+        if not self.keep_alive:
+            self.proc.wait()
         runtime = result['runtime']; validate_proof(runtime)
-        expected_engine = hashlib.sha256((source / 'chatterbox_studio' / 'engine.py').read_bytes()).hexdigest()
+        if self.keep_alive and (runtime.get('session_pid') != self.proc.pid or
+                                runtime.get('model_load_count') != 1):
+            raise RuntimeError('The warm ROCm worker did not prove one model load in the batch session')
+        expected_engine = hashlib.sha256((self.source / 'chatterbox_studio' / 'engine.py').read_bytes()).hexdigest()
         if runtime.get('engine_source_sha256') != expected_engine:
             raise RuntimeError('External child did not use this build\'s exact shared Chatterbox engine source')
         audio = work / ('render.' + job.format)
@@ -244,8 +303,8 @@ def render_external(job, report, progress, cancelled):
             raise RuntimeError('Child render settings/text differ from the original narration snapshot')
         saved.update(job.as_json(), original_text=job.text, prepared_text=job.render_text,
             output_path=str(target), device_used='rocm', runtime={**runtime,
-                'sampled_group_peak_rss_bytes': peak, 'ram_budget_bytes': RAM_LIMIT,
-                'timeout_seconds': TIME_LIMIT, 'cpu_fallback': False, 'diagnostics': str(diagnostics),
+                'sampled_group_peak_rss_bytes': self.peak, 'ram_budget_bytes': RAM_LIMIT,
+                'timeout_seconds': TIME_LIMIT, 'cpu_fallback': False, 'diagnostics': str(self.diagnostics),
                 'reference_sha256': reference_sha})
         metadata.write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding='utf-8')
         if cancelled():
@@ -255,3 +314,8 @@ def render_external(job, report, progress, cancelled):
         progress(steps, steps)
         report('Saved external Chatterbox ROCm recording: ' + str(target))
         return target
+
+
+def render_external(job, report, progress, cancelled):
+    with ExternalSession(report, cancelled, keep_alive=False) as session:
+        return session.render(job, progress)

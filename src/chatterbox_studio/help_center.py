@@ -48,10 +48,27 @@ TOPICS: tuple[tuple[str, str, str], ...] = (
 <tr><td><b>Turbo</b></td><td>Expressive English, voice reference required</td><td>Native vocal-event tags</td></tr>
 <tr><td><b>Original English</b></td><td>Expressiveness and CFG controls</td><td>Not native vocal-event tags</td></tr>
 <tr><td><b>Multilingual V3</b></td><td>Language selection and voice controls</td><td>Not Turbo-style tags</td></tr></table>
-<p><b>References:</b> Prefer 6–20 seconds of clean, single-speaker audio with no music. Only use recordings you own or have permission to clone.</p>
+<p><b>References:</b> Start with a short, dry, single-speaker clip. See <b>Choosing a voice reference</b> for engine-specific guidance.</p>
 <p>Legacy voice references from v0.1.x are offered read-only. The current app stores newly imported recordings in its own data directory.</p>
 <p><b>Original English controls:</b> Start around expressiveness 0.50 and CFG 0.50, then make small adjustments while listening.</p>
 <h3>Qwen3-TTS and IndexTTS 2.5</h3><p>Both are supported local speech engines using separately configured Python environments. Qwen3-TTS offers 0.6B and 1.7B Base choices; IndexTTS 2.5 provides reference-voice speech and emotion/duration controls. Live synthesis with both engines has been confirmed on the creator's Windows installation. Performance and acceleration still depend on installed model weights and hardware.</p>
+'''),
+    ('Choosing a voice reference', 'reference sample clip voice clone clean first seconds turbo nano qwen transcript direction cadence', '''
+<h2>Choosing a voice reference</h2>
+<p>A reference can influence cadence, accent and delivery as well as speaker identity. Choose a clip with one speaker and the delivery you want, such as calm conversation for narration or a projected voice for announcements. Start from dry speech: avoid music, other voices, echo, clipping and added effects. Use recordings you own or have permission to clone.</p>
+<p><b>Put the clearest speech first.</b> Trim long lead-ins, then make a short test with the same script and model before changing other settings. Longer is not necessarily better. In the qualified Chatterbox ROCm implementation, the speech-token prompt can use up to the first 6 seconds for Original English or 15 seconds for Turbo/Nano. Their decoder reference uses the first 10 seconds. These windows are implementation details and can vary with the version or runtime.</p>
+<p><b>Qwen3-TTS Base:</b> Enter the exact words spoken in the clip in <b>Reference transcript</b>. If you leave it blank, the Python route uses the speaker embedding alone, which can reduce cloning quality. Use the reference to generate speech first, then add effects to the finished audio.</p>
+<p><a href="https://github.com/resemble-ai/chatterbox">Chatterbox upstream source</a> · <a href="https://github.com/QwenLM/Qwen3-TTS#voice-clone">Qwen3-TTS official voice cloning guide</a></p>
+'''),
+    ('Voice effects and Recent Generations', 'effects loaded audio god robotic radio ghost telephone demonic longer than two minutes recent generations history restart', '''
+<h2>Voice effects and Recent Generations</h2>
+<ol>
+<li>Choose <b>Load audio…</b> in <b>Voice Engines</b> or <b>Export Library</b>, or select an existing recording. To use the selected voice-library sample, choose <b>Add effect to reference</b> in <b>Narration Studio</b>.</li>
+<li>Choose the effect and strength. Select <b>Save effect copy</b>. It saves a new WAV without changing the source or running a speech model. An individually loaded audio file saves its effect copy in the Voice Studio exports folder.</li>
+<li>In <b>Voice Engines</b>, <b>Recent Generations and loaded audio</b> lets you select completed recordings again after restarting. The app saves links to up to 100 recordings on this computer, not duplicate audio. If you move a recording, use <b>Load audio…</b> to find its new location.</li>
+</ol>
+<p><b>Long recordings:</b> Effects can run on audio longer than two minutes. They process blocks of audio and keep the original duration of a native PCM WAV. The result must fit in a standard WAV (roughly 4 GiB); longer recordings need adequate free disk space. MP3, FLAC, Ogg/Opus, M4A and other supported non-PCM inputs decode locally with FFmpeg and may need space for a temporary decoded WAV.</p>
+<p>Effects only modify the audio you apply them to. They do not change the saved voice profile or how the next generation sounds.</p>
 '''),
     ('Script tags', 'pause rate volume emphasis laugh chuckle sigh cough syntax markup', '''
 <h2>Script tags and markup</h2>
@@ -138,9 +155,11 @@ other model variants still require their own qualification.</p>
 '''),
     ('Privacy and licenses', 'permissions watermark local data licensing credits copyright internet', '''
 <h2>Privacy, permissions and licenses</h2>
-<p>Chatterbox, Qwen3-TTS and IndexTTS 2.5 synthesize speech locally after their required models have been downloaded. Initial model retrieval may contact Hugging Face or other upstream model providers. Qwen3-TTS uses its own local Python environment.</p>
-<p>Only clone a person's voice with their permission. <b>Chatterbox's upstream watermarking has not been removed.</b></p>
-<p>Chatterbox TTS is developed by <b>Resemble AI</b> and Qwen3-TTS by the Qwen team. IndexTTS 2.5 is developed by the IndexTTS team. Each upstream library, model and game conversion utility retains its individual terms. See <code>THIRD_PARTY_NOTICES.md</code> in the project.</p>
+<p>Voice Studio synthesizes speech locally after the selected engine and its models are installed.
+Initial downloads may contact upstream model providers.</p>
+<p>Only clone a person's voice with permission. Chatterbox's upstream watermarking is retained.</p>
+<p>Open <b>About → Credits &amp; Licenses</b> for current engine and model choices and links to their terms.
+Libraries, model weights and game conversion utilities retain their own terms.</p>
 <p><a href="https://github.com/resemble-ai/chatterbox">Resemble AI's Chatterbox source</a></p>
 '''),
     ('Kokoro preset voices', 'kokoro onnx michael fenrir george heart bella emma speed shared models reference cloning', '''

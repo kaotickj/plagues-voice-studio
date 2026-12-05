@@ -291,6 +291,32 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 if prep_dialog.panel.send_button.isEnabled():
                     raise RuntimeError('Script Prep handoff bypassed review.')
                 prep_dialog.close()
+                batch_action = next((action for action in window.plugins.menu.actions()
+                                     if action.data() == 'long-text-batch'), None)
+                if batch_action is None:
+                    raise RuntimeError('Long Text Batch was not packaged/discovered.')
+                original_model, original_device = window.model.currentIndex(), window.device.currentIndex()
+                try:
+                    window.model.setCurrentIndex(window.model.findData('nano'))
+                    window.device.setCurrentIndex(window.device.findData('cuda'))
+                    batch_action.trigger()
+                    batch = window.plugins.dialogs['long-text-batch']
+                    batch.panel.limit.setValue(220)
+                    batch.panel.source.setPlainText('A sentence for the test manuscript. ' * 28)
+                    batch.panel.preview()
+                    if (not batch.isVisible() or not batch.panel.run.isEnabled()
+                            or len(batch.panel.review[1]) < 2 or window.thread is not None):
+                        raise RuntimeError('Long Text Batch failed to preview without starting inference.')
+                    batch.panel.single.setChecked(True)
+                    batch.panel.preview()
+                    if 'file from' not in batch.panel.status.text() or not batch.panel.run.isEnabled():
+                        raise RuntimeError('Long Text Batch failed to preview a single joined output.')
+                    report['long_text_batch'] = {'planned_parts': len(batch.panel.review[1]),
+                                                 'single_output_preview': True}
+                    batch.close()
+                finally:
+                    window.model.setCurrentIndex(original_model)
+                    window.device.setCurrentIndex(original_device)
                 # Regression: exercise the actual About action twice, including
                 # closing the dialog between attempts, in the frozen EXE.
                 about_button = window.findChild(QPushButton, 'about_button')
@@ -363,7 +389,12 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 lab.engine.setCurrentIndex(lab.engine.findData('moss'))
                 if lab.moss_preset.isHidden() or lab.moss_preset.count()!=9 or lab.backend.currentData()!='moss_vulkan':
                     raise RuntimeError('MOSS presets or reviewed Vulkan controls failed to switch.')
-                if lab.effect_choice.count()!=2:
+                if not (window.export_browser.load.text() == 'Load audio…' and
+                        window.effect_reference.text() == 'Add effect to reference' and
+                        lab.history.settings is window.settings):
+                    raise RuntimeError('Loaded audio effects and persistent history are missing.')
+                report['loaded_audio_and_history'] = True
+                if any(lab.effect_choice.findData(key) < 0 for key in ('robotic', 'demonic', 'god', 'ghost', 'telephone')):
                     raise RuntimeError('Non-destructive effects are missing.')
                 lab.engine.setCurrentIndex(lab.engine.findData('qwen3'))
                 if lab.voice.isHidden() or not lab.preset_voice.isHidden():
@@ -380,6 +411,12 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                 help_logo = help_center.findChild(QLabel, 'help_logo')
                 if help_logo is None or help_logo.pixmap().isNull():
                     raise RuntimeError('Help logo missing from frozen package.')
+                from .help_center import TOPICS
+                guidance = dict((title, html) for title, _tags, html in TOPICS)
+                if ('Reference transcript' not in guidance.get('Choosing a voice reference', '')
+                        or 'longer than two minutes' not in guidance.get('Voice effects and Recent Generations', '')):
+                    raise RuntimeError('Reference selection and long-audio effects Help was not packaged.')
+                report['audio_help_topics'] = True
                 help_search = help_center.findChild(QLineEdit)
                 if help_search is None:
                     raise RuntimeError('Help search field missing.')
@@ -398,6 +435,14 @@ def run(report_path: Path | None = None, *, no_audio: bool = False) -> int:
                     raise RuntimeError('About credits and diagnostics tabs missing.')
                 if not about_dialog.isVisible():
                     raise RuntimeError('About dialog failed its third open.')
+                credits = about_dialog.credits.toPlainText()
+                if not all(name in credits for name in ('Credits & Licenses', 'Bark Large',
+                                                         'MOSS VoiceGenerator', 'IndexTTS 2.5')):
+                    raise RuntimeError('Installed Credits & Licenses readout is incomplete.')
+                if not window.effect_last or not all(window.export_browser.effect_choice.findText(name) >= 0
+                                                       for name in ('God', 'Ghost', 'Telephone')):
+                    raise RuntimeError('Chatterbox export effect controls are missing.')
+
                 about_dialog.close()
                 QTimer.singleShot(400, app.quit)
                 if app.exec() != 0:

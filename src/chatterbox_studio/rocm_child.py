@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import sys
+import time
 import traceback
 from types import ModuleType
 
@@ -112,12 +113,10 @@ def run(request, response):
         sys.modules['imageio_ffmpeg'] = shim
         from .engine import Engine, load_model
         from .jobs import NarrationJob
-        original = NarrationJob(**request['job']); original.validate()
-        job = replace(original, device='cuda', voice_path=request['child_voice_path'],
-            output_path=str(Path(request['work']) / ('render.' + original.format)))
         parameters, forwards, dsp = {}, {}, {}
         fft_compat = {}
         reference_fft = {}
+        loads = 0
         def tensors(value):
             if torch.is_tensor(value):
                 yield value
@@ -136,7 +135,8 @@ def run(request, response):
                     checkpoint()
             return hook
         def loader(model_id, device):
-            nonlocal budget, reference_fft
+            nonlocal budget, reference_fft, loads
+            loads += 1
             hardware.update(gpu_activity())
             current_free, current_total = torch.cuda.mem_get_info(0)
             current_budget = vram_budget(current_free, current_total)
@@ -183,37 +183,69 @@ def run(request, response):
                     if any(True for _ in child.parameters(recurse=False)):
                         handles.append(child.register_forward_hook(observe(component)))
             return model
-        output = Engine(model_loader=loader, local_only=True, output_peak_limit=0.891250938).render(job, lambda text: print(text, flush=True),
-            lambda n, total: print(f'Progress {n}/{total}', flush=True), lambda: False)
-        torch.cuda.synchronize(0)
-        runtime = dict(actual_backend='rocm', actual_device='cuda:0', hip_version=str(torch.version.hip),
-            torch_version=str(torch.__version__), python_version=sys.version.split()[0], device_name=name,
-            gcn_arch=str(getattr(torch.cuda.get_device_properties(0), 'gcnArchName', 'unavailable')),
-            module_parameters=parameters, forward_evidence=forwards, cpu_fallback=False,
-            peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(0), gpu_allocator_budget_bytes=budget,
-            initial_free_gpu_bytes=free, gpu_headroom_bytes=0,
-            hardware=hardware, initial_gpu_busy_limit_percent=None,
-            seed=731, cpu_threads=torch.get_num_threads(), model_dir=request['model_dir'],
-            chatterbox_source=str(chatterbox.__file__), overlay=str(overlay),
-            engine_source=str(Path(__file__).with_name('engine.py')))
-        runtime['engine_source_sha256'] = hashlib.sha256(Path(__file__).with_name('engine.py').read_bytes()).hexdigest()
-        runtime['fft_compatibility'] = fft_compat
-        runtime['reference_conditioning_used'] = bool(original.voice_path)
-        runtime['reference_fft_compatibility'] = reference_fft
-        runtime['parent_death_guard'] = request.get('parent_death_guard', {})
-        runtime['dsp_evidence'] = dsp
-        runtime['convolution_compatibility'] = dict(torch_cudnn_enabled=False, backend='native_gpu_convolution',
-            scope='ROCm child only; CUDA/HIP tensors and GPU model parameters retained')
-        runtime['proof_scope'] = 'HIP backend, GPU module parameters and CUDA output tensors observed; CPU preprocessing/watermarking remains.'
-        from .rocm import validate_proof
-        validate_proof(runtime)
-        evidence.update(phase='synthesis completed; parent acceptance pending', runtime=runtime)
-        checkpoint()
-        response.write_text(json.dumps(dict(ok=True, runtime=runtime, output=str(output))), encoding='utf-8')
+        engine = Engine(model_loader=loader, local_only=True, output_peak_limit=0.891250938)
+        session_root = request.get('session_root')
+        frozen_model = NarrationJob(**request['job']).model
+        first = True
+        while True:
+            if not first:
+                command_file = Path(session_root) / 'next.json'
+                while not command_file.is_file():
+                    time.sleep(.05)
+                command = json.loads(command_file.read_text(encoding='utf-8'))
+                command_file.unlink()
+                request = json.loads(Path(command['request']).read_text(encoding='utf-8'))
+                response = Path(command['response'])
+                request['parent_death_guard'] = evidence['parent_death_guard']
+            first = False
+            forwards.clear()
+            dsp.clear()
+            evidence.update(phase='Preparing next narration part', forward_evidence={}, dsp_evidence={})
+            checkpoint()
+            original = NarrationJob(**request['job']); original.validate()
+            job = replace(original, device='cuda', voice_path=request['child_voice_path'],
+                output_path=str(Path(request['work']) / ('render.' + original.format)))
+            if original.model != frozen_model:
+                raise RuntimeError('Model change requires a new ROCm session')
+            output = engine.render(job, lambda text: print(text, flush=True),
+                lambda n, total: print(f'Progress {n}/{total}', flush=True), lambda: False)
+            torch.cuda.synchronize(0)
+            runtime = dict(actual_backend='rocm', actual_device='cuda:0', hip_version=str(torch.version.hip),
+                torch_version=str(torch.__version__), python_version=sys.version.split()[0], device_name=name,
+                gcn_arch=str(getattr(torch.cuda.get_device_properties(0), 'gcnArchName', 'unavailable')),
+                module_parameters=parameters, forward_evidence=forwards, cpu_fallback=False,
+                peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(0), gpu_allocator_budget_bytes=budget,
+                initial_free_gpu_bytes=free, gpu_headroom_bytes=0,
+                hardware=hardware, initial_gpu_busy_limit_percent=None,
+                seed=731, cpu_threads=torch.get_num_threads(), model_dir=request['model_dir'],
+                chatterbox_source=str(chatterbox.__file__), overlay=str(overlay),
+                engine_source=str(Path(__file__).with_name('engine.py')))
+            runtime['engine_source_sha256'] = hashlib.sha256(Path(__file__).with_name('engine.py').read_bytes()).hexdigest()
+            runtime['fft_compatibility'] = fft_compat
+            runtime['reference_conditioning_used'] = bool(original.voice_path)
+            runtime['reference_fft_compatibility'] = reference_fft
+            runtime['parent_death_guard'] = request.get('parent_death_guard', {})
+            runtime['dsp_evidence'] = dsp
+            runtime['model_load_count'] = loads
+            runtime['session_pid'] = os.getpid()
+            runtime['convolution_compatibility'] = dict(torch_cudnn_enabled=False, backend='native_gpu_convolution',
+                scope='ROCm child only; CUDA/HIP tensors and GPU model parameters retained')
+            runtime['proof_scope'] = 'HIP backend, GPU module parameters and CUDA output tensors observed; CPU preprocessing/watermarking remains.'
+            from .rocm import validate_proof
+            validate_proof(runtime)
+            evidence.update(phase='synthesis completed; parent acceptance pending', runtime=runtime)
+            checkpoint()
+            completed = response.with_suffix('.tmp')
+            completed.write_text(json.dumps(dict(ok=True, runtime=runtime, output=str(output))), encoding='utf-8')
+            os.replace(completed, response)
+            if not session_root:
+                break
     except BaseException:
         evidence.update(phase='failed', error=traceback.format_exc())
         checkpoint()
-        response.write_text(json.dumps(dict(ok=False, error=traceback.format_exc())), encoding='utf-8')
+        failed = response.with_suffix('.tmp')
+        failed.write_text(json.dumps(dict(ok=False, error=traceback.format_exc())), encoding='utf-8')
+        os.replace(failed, response)
         raise
     finally:
         for handle in handles: handle.remove()

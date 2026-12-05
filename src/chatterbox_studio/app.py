@@ -2,6 +2,8 @@
 from __future__ import annotations
 import sys
 import re
+import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -18,6 +20,10 @@ from PyQt6.QtWidgets import (
 )
 from . import __version__
 from .jobs import LANGUAGES, MODEL_CHOICES, NarrationJob, is_narration_profile_supported
+from .batch_narration import make_batch_jobs, plan_batch
+from .batch_join import AssemblyPlan
+from .qwen_batch import QwenBatchJob, make_qwen_jobs, plan_qwen_batch
+from .voice_effects import AUDIO_SUFFIXES
 from .paths import user_data_dir
 from .settings_migration import copy_legacy_settings
 from .pvs_library import CompatibleVoiceLibrary, new_export_directory, narration_basename
@@ -95,8 +101,10 @@ class MainWindow(QMainWindow):
         copy_legacy_settings(self.settings, QSettings("KaotickJay", "PlaguesVoiceStudio030Experimental"))
         self.queue: list[NarrationJob] = []
         self.results: dict[str, str] = {}
+        self.batch_assemblies: dict[str, AssemblyPlan] = {}
         self.states: dict[str, str] = {}
         self.current_jobs: list[NarrationJob] = []
+        self.batch_progress_prefix = ""
         self.thread: QThread | None = None
         self.worker: RenderWorker | None = None
         self.player = QMediaPlayer(self)
@@ -332,7 +340,10 @@ class MainWindow(QMainWindow):
         self.preview_voice = QPushButton("Listen")
         self.preview_voice.clicked.connect(self._preview_voice)
         voice_layout.addWidget(add_voice)
+        self.effect_reference = QPushButton("Add effect to reference")
+        self.effect_reference.clicked.connect(self._effect_reference_audio)
         voice_layout.addLayout(row(self.preview_voice, self.remove_voice))
+        voice_layout.addWidget(self.effect_reference)
         self.voice_hint = QLabel("Use 6–20 seconds of clean speech from a voice you own or have permission to clone.")
         self.voice_hint.setWordWrap(True)
         self.voice_hint.setStyleSheet("color: #a9bba9;")
@@ -420,6 +431,10 @@ class MainWindow(QMainWindow):
         all_exports = QPushButton("Browse all exports")
         all_exports.clicked.connect(self._show_exports)
         actions.addWidget(all_exports)
+        self.effect_last = QPushButton("Add effect to last WAV")
+        self.effect_last.setEnabled(False)
+        self.effect_last.clicked.connect(self._effect_last_export)
+        actions.addWidget(self.effect_last)
         actions.addWidget(self.open_folder)
         narrate_layout.addLayout(actions)
 
@@ -699,11 +714,12 @@ class MainWindow(QMainWindow):
         has_voice = bool(selected and self.voices.resolve(selected))
         self.remove_voice.setEnabled(has_voice and not str(selected).startswith(('legacy:', 'stable:')))
         self.preview_voice.setEnabled(has_voice)
+        self.effect_reference.setEnabled(has_voice)
 
     def _speak_as(self):
         if (self.thread is not None or self.plugins.is_busy or any(
                 getattr(getattr(self, name, None), 'is_busy', False)
-                for name in ('bethesda_tab', 'engine_lab', 'model_manager'))):
+                for name in ('bethesda_tab', 'engine_lab', 'model_manager', 'export_browser'))):
             QMessageBox.information(self, 'Studio busy', 'Finish current work before recording or converting.')
             return
         from .speak_as import SpeakAsDialog
@@ -716,6 +732,12 @@ class MainWindow(QMainWindow):
         if not path:
             return
         self._play_file(path)
+
+    def _effect_reference_audio(self):
+        path = self.voices.resolve(self.voice.currentData() or "")
+        if path and self.export_browser.load_audio_path(path):
+            self.tabs.setCurrentWidget(self.export_browser)
+            self.export_browser.effect_choice.setFocus()
 
     def _add_voice(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose reference voice", "", "Audio (*.wav *.flac *.ogg *.mp3)")
@@ -775,6 +797,14 @@ class MainWindow(QMainWindow):
         self.export_browser.refresh()
         self.tabs.setCurrentWidget(self.export_browser)
 
+    def _effect_last_export(self):
+        output = getattr(self, 'last_output', None)
+        if output and self.export_browser.select_export(output):
+            self.tabs.setCurrentWidget(self.export_browser)
+            self.export_browser.effect_choice.setFocus()
+        else:
+            self._show_exports()
+
     def _choose_export(self):
         filename, _ = QFileDialog.getSaveFileName(self, "Export narration",
                       self.output.text().strip() or self._default_output(),
@@ -818,6 +848,55 @@ class MainWindow(QMainWindow):
                 self.editor.setPlainText(Path(filename).read_text(encoding="utf-8-sig"))
             except Exception as exc:
                 QMessageBox.warning(self, "Open failed", str(exc))
+
+    def _plan_narration_batch(self, text, limit, *, qwen=None):
+        if qwen is not None:
+            from .native_vulkan import validate_native_configuration
+            settings = {**qwen, **self.engine_lab._native_request_settings("qwen3", qwen["model"])}
+            plan = plan_qwen_batch(text, limit, settings)
+            validate_native_configuration("qwen3", qwen["model"], settings)
+            return plan
+        voice_id = self.voice.currentData() or ''
+        template = NarrationJob(
+            text=text, model=self.model.currentData(),
+            device=self.device.currentData(), language=self.language.currentData(),
+            rocm_python=self.rocm_python.text().strip(), rocm_overlay=self.rocm_overlay.text().strip(),
+            voice_path=self.voices.resolve(voice_id), voice_id=voice_id,
+            output_path='preview.' + self.format.currentData(), format=self.format.currentData(),
+            **self._generation_values(),
+        )
+        parts = plan_batch(template, limit)
+        # Validate every job before the user commits to creating any output.
+        make_batch_jobs(template, parts, Path('.'))
+        return replace(template, text=''), parts
+
+    def _queue_narration_batch(self, review, destination, run, *, single=False, manuscript=""):
+        reason = self.plugins.can_generate()
+        if reason:
+            raise ValueError(reason)
+        template, parts = review
+        parent = destination if destination is not None else new_export_directory(self.storage)
+        jobs = (make_qwen_jobs if isinstance(template, QwenBatchJob) else make_batch_jobs)(template, parts, parent)
+        prefix = datetime.now().strftime('narration-%Y%m%d-%H%M%S-')
+        if destination is None:
+            parent.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+        if single:
+            jobs = [replace(job, format='wav', output_path=str(folder / f'part-{i:03d}.wav'))
+                    for i, job in enumerate(jobs, 1)]
+            self.batch_assemblies[jobs[-1].job_id] = AssemblyPlan(
+                tuple(job.job_id for job in jobs), folder / f'narration.{template.format}', manuscript,
+                'qwen3' if isinstance(template, QwenBatchJob) else 'chatterbox', template.model,
+                dict(template.settings)['ref_text'] if isinstance(template, QwenBatchJob) else '')
+        else:
+            jobs = [replace(job, output_path=str(folder / Path(job.output_path).name)) for job in jobs]
+        self.queue.extend(jobs)
+        self.states.update({job.job_id: 'Queued' for job in jobs})
+        self._refresh_queue()
+        self._log(f'Queued {len(jobs)} narration parts in {folder}')
+        if run:
+            self._start_jobs(jobs)
+        self.tabs.setCurrentIndex(1)
 
     def _save_script(self):
         filename, _ = QFileDialog.getSaveFileName(self, "Save script", "narration.txt", "Text files (*.txt)")
@@ -918,13 +997,14 @@ class MainWindow(QMainWindow):
             return
         self.current_jobs = jobs[:]
         self.thread = QThread(self)
-        self.worker = RenderWorker(jobs)
+        self.worker = RenderWorker(jobs, self.batch_assemblies, self.results)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.message.connect(self._log)
         self.worker.progress.connect(self._on_progress)
         self.worker.job_started.connect(self._job_started)
         self.worker.job_finished.connect(self._job_finished)
+        self.worker.batch_joined.connect(self._batch_joined)
         self.worker.done.connect(self.thread.quit)
         self.worker.done.connect(self.worker.deleteLater)
         self.thread.finished.connect(self._thread_finished)
@@ -944,24 +1024,47 @@ class MainWindow(QMainWindow):
 
     def _job_started(self, job_id):
         self.states[job_id] = "Running"
+        self.batch_progress_prefix = ""
+        if len(self.current_jobs) > 1:
+            index = next((i for i, j in enumerate(self.current_jobs, 1) if j.job_id == job_id), 0)
+            self.batch_progress_prefix = f"Job {index}/{len(self.current_jobs)} · "
+        self.progress.setFormat(self.batch_progress_prefix + "Starting…")
         self.progress.setValue(0)
         self._refresh_queue()
 
     def _on_progress(self, count, total):
         self.progress.setValue(int(100 * count / total))
-        self.progress.setFormat(f"Segment {count}/{total}, %p%")
+        self.progress.setFormat(f"{self.batch_progress_prefix}Segment {count}/{total}, %p%")
 
     def _job_finished(self, job_id, output, error):
         self.states[job_id] = "Failed" if error and error != "Cancelled" else "Cancelled" if error else "Complete"
         if output:
             self.results[job_id] = output
             self.last_output = output
+            self.effect_last.setEnabled(Path(output).suffix.lower() in AUDIO_SUFFIXES)
             self.play.setEnabled(True)
             self.open_folder.setEnabled(True)
             # Newly generated files may be outside the current Export Library root.
             self.export_browser.add_root(Path(output).parent)
+            job = next((job for job in self.queue if job.job_id == job_id), None)
+            self.engine_lab.remember_recording(output, 'Qwen3-TTS' if isinstance(job, QwenBatchJob) else 'Chatterbox', job.model if job else '')
         if error:
             self._log(f"{job_id[:8]}: {error}")
+        self._refresh_queue()
+
+    def _batch_joined(self, job_ids, output):
+        self.batch_assemblies.pop(job_ids[-1], None)
+        parts = [self.results.pop(job_id, '') for job_id in job_ids]
+        self.engine_lab.forget_recordings(p for p in parts if p and not Path(p).exists())
+        self.results[job_ids[-1]] = output
+        self.last_output = output
+        self.effect_last.setEnabled(Path(output).suffix.lower() in AUDIO_SUFFIXES)
+        self.play.setEnabled(True)
+        self.open_folder.setEnabled(True)
+        self.export_browser.add_root(Path(output).parent)
+        job = next((job for job in self.queue if job.job_id == job_ids[-1]), None)
+        self.engine_lab.remember_recording(output, "Qwen3-TTS" if isinstance(job, QwenBatchJob) else "Chatterbox", "Joined narration")
+        self._log(f"Saved combined narration: {output}")
         self._refresh_queue()
 
     def _thread_finished(self):
@@ -1125,9 +1228,9 @@ class MainWindow(QMainWindow):
             return
         if self.thread is not None or any(
                 getattr(getattr(self, name, None), 'is_busy', False)
-                for name in ('bethesda_tab', 'engine_lab', 'model_manager')):
+                for name in ('bethesda_tab', 'engine_lab', 'model_manager', 'export_browser')):
             QMessageBox.information(self, "Generation running",
-                "Please stop generation or model downloads and wait until all tasks finish before closing.")
+                "Please stop generation, effects, or model downloads and wait until all tasks finish before closing.")
             event.ignore()
             return
         self.settings.setValue("model", self.model.currentData())

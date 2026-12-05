@@ -35,7 +35,7 @@ if sys.platform == 'linux':
     datas.append((str(project / 'LINUX.md'), '.'))
     datas.append((str(project / 'BETHESDA_LINUX.md'), '.'))
 # Ship generic plugins, never the branded DJ standalone or its builds.
-for folder in ('promotional-writer', 'script-prep'):
+for folder in ('promotional-writer', 'script-prep', 'long-text-batch'):
     for path in (project / 'plugins' / folder).rglob('*'):
         if path.is_file() and path.suffix in ('.py', '.json', '.md', '.svg') and path.name != 'build_plugin.py' and '__pycache__' not in path.parts:
             datas.append((str(path), str(Path('plugins') / folder / path.relative_to(project / 'plugins' / folder).parent)))
