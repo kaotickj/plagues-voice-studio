@@ -193,3 +193,15 @@ convolution/DFT compatibility code. This is experimental evidence for that
 configuration, not certification for every offered model or AMD system.
 Other variants and optional Vulkan speech engines retain separate qualification
 requirements. Preserve the approved runtime/overlay when cleaning build outputs.
+
+### Optional Chatterbox GPU cooldown
+
+The Narration Studio option **GPU cooldown (external Chatterbox ROCm only)** is
+off by default. It applies only when the external Chatterbox ROCm processor is
+selected, for both a single render and a Chatterbox batch. On the supported
+Radeon profile it pauses the worker at 98°C junction and resumes at 85°C or
+below. If the pause has not cooled the card enough after 30 seconds, the part
+ends without accepting incomplete audio. It does not change fans, clocks, or
+driver safeguards. If the GPU or sensor is not supported, the app reports
+that cooldown is unavailable. This option is not used by host PyTorch,
+Voice Engines (including Qwen), or standalone plug-ins.

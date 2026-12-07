@@ -126,6 +126,7 @@ class MainWindow(QMainWindow):
         self.device.currentIndexChanged.connect(self._save_processor_settings)
         self.rocm_python.editingFinished.connect(self._save_processor_settings)
         self.rocm_overlay.editingFinished.connect(self._save_processor_settings)
+        self.rocm_cooldown.toggled.connect(self._save_processor_settings)
         self._refresh_voices()
         if self.bethesda_tab is not None:
             self.bethesda_tab.reapply_selected_voice()
@@ -303,6 +304,12 @@ class MainWindow(QMainWindow):
         choose_overlay = QPushButton('Browse…')
         choose_overlay.clicked.connect(self._choose_rocm_overlay)
         model_form.addRow('Chatterbox overlay', row(self.rocm_overlay, choose_overlay))
+        self.rocm_cooldown = QCheckBox('GPU cooldown (external Chatterbox ROCm only)')
+        self.rocm_cooldown.setObjectName('chatterbox_rocm_cooldown')
+        self.rocm_cooldown.setEnabled(sys.platform == 'linux')
+        self.rocm_cooldown.setToolTip('Opt in on a supported Radeon. Pauses at 98°C junction and resumes at 85°C. '
+                                       'If cooling takes too long, the part ends without accepting incomplete audio.')
+        model_form.addRow(self.rocm_cooldown)
         note = QLabel('Experimental ROCm uses this Chatterbox model on AMD HIP, with existing local weights only. '
                       'Runtime imports or GPU model loading do not establish completed speech quality or stability. '
                       'Maximum 1,000 prepared characters / 300 seconds. Failure never switches to CPU; select CPU explicitly. '
@@ -861,6 +868,7 @@ class MainWindow(QMainWindow):
             text=text, model=self.model.currentData(),
             device=self.device.currentData(), language=self.language.currentData(),
             rocm_python=self.rocm_python.text().strip(), rocm_overlay=self.rocm_overlay.text().strip(),
+            rocm_cooldown=self.device.currentData() == 'rocm' and self.rocm_cooldown.isChecked(),
             voice_path=self.voices.resolve(voice_id), voice_id=voice_id,
             output_path='preview.' + self.format.currentData(), format=self.format.currentData(),
             **self._generation_values(),
@@ -947,6 +955,7 @@ class MainWindow(QMainWindow):
             text=original, model=self.model.currentData(),
             device=self.device.currentData(), language=self.language.currentData(),
             rocm_python=self.rocm_python.text().strip(), rocm_overlay=self.rocm_overlay.text().strip(),
+            rocm_cooldown=self.device.currentData() == 'rocm' and self.rocm_cooldown.isChecked(),
             voice_path=voice_path, voice_id=voice_id,
             output_path=str(output_path), format=self.format.currentData(),
             prepared_text=prepared, render_scope=scope, **self._generation_values(),
@@ -1172,6 +1181,7 @@ class MainWindow(QMainWindow):
         defaults = known_runtime_defaults()
         self.rocm_python.setText(str(self.settings.value('rocm/python', defaults['python']) or ''))
         self.rocm_overlay.setText(str(self.settings.value('rocm/overlay', defaults['overlay']) or ''))
+        self.rocm_cooldown.setChecked(self.settings.value('rocm/cooldown', False, type=bool))
         fmt = self.settings.value("format", "wav")
         i = self.format.findData(fmt)
         if i >= 0:
@@ -1204,6 +1214,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue('device', self.device.currentData())
         self.settings.setValue('rocm/python', self.rocm_python.text().strip())
         self.settings.setValue('rocm/overlay', self.rocm_overlay.text().strip())
+        self.settings.setValue('rocm/cooldown', self.rocm_cooldown.isChecked())
         self.settings.sync()
 
     def _build_bethesda_tab(self):

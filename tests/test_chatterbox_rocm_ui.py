@@ -46,3 +46,24 @@ def test_about_discovers_all_shared_chatterbox_models(monkeypatch, tmp_path):
     for model in ('nano', 'turbo', 'english', 'multilingual-v3'):
         assert str(tmp_path / model) in text
     assert 'core Vulkan is unsupported' in text and 'external AMD ROCm' in text
+
+
+def test_cooldown_opt_in_saved_and_carried_to_rocm_single_and_batch(windows):
+    from chatterbox_studio import app
+    first = windows()
+    assert not first.rocm_cooldown.isChecked()
+    first.device.setCurrentIndex(first.device.findData('rocm'))
+    first.rocm_python.setText('/fixture/python')
+    first.rocm_overlay.setText('/fixture/overlay')
+    first.rocm_cooldown.setChecked(True)
+    assert first._snapshot().rocm_cooldown is True
+    assert first._plan_narration_batch('Fixture narration for cooldown.', 500)[0].rocm_cooldown is True
+    first.close()
+    second = app.MainWindow()
+    try:
+        assert second.rocm_cooldown.isChecked()
+        second.editor.setPlainText('Fixture narration.')
+        second.device.setCurrentIndex(second.device.findData('cpu'))
+        assert second._snapshot().rocm_cooldown is False
+    finally:
+        second.close()
