@@ -39,6 +39,12 @@ class BatchPanel(QWidget):
         self.qwen_language.addItems(("English", "Spanish", "French", "German", "Italian",
                                      "Chinese", "Japanese", "Korean", "Russian", "Portuguese"))
         form.addRow("&Language", self.qwen_language)
+        self.spell_tts = QCheckBox("Spell out TTS as T-T-S in narration")
+        self.spell_tts.setToolTip("English Qwen batches only. The manuscript and reference transcript stay unchanged.")
+        self.spell_tts.toggled.connect(self.invalidate)
+        self.qwen_language.currentTextChanged.connect(
+            lambda language: self.spell_tts.setEnabled(language == "English"))
+        form.addRow(self.spell_tts)
         self.saved_reference = QComboBox()
         self.saved_reference.setAccessibleName("Saved voice reference")
         self.saved_reference.addItem("Choose a saved voice…", "")
@@ -247,7 +253,8 @@ class BatchPanel(QWidget):
         self.load_reference_text()
         return self.context.plan_narration_batch(self.source.toPlainText(), self.limit.value(),
             qwen={"model": self.qwen_model.currentData(), "language": self.qwen_language.currentText(),
-                  "voice_path": self.reference.text().strip(), "ref_text": self.reference_text.toPlainText()})
+                  "voice_path": self.reference.text().strip(), "ref_text": self.reference_text.toPlainText(),
+                  "spell_tts": self.spell_tts.isEnabled() and self.spell_tts.isChecked()})
 
     def cancel(self):
         pass  # The regular Queue tab provides Cancel after handoff.

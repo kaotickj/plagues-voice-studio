@@ -133,13 +133,56 @@ def test_batch_window_reference_controls(tmp_path, monkeypatch):
     assert panel.saved_reference.currentData() == "sample"
     assert panel.reference_text.toPlainText() == "The corrected words."
     panel.destination = tmp_path
-    panel.source.setPlainText("The separate manuscript. " * 30)
+    manuscript = "Qwen Three TTS. " + "The separate manuscript. " * 30
+    panel.source.setPlainText(manuscript)
     panel.limit.setValue(200)
+    assert not panel.spell_tts.isChecked()
     panel.preview()
     assert panel.run.isEnabled(), panel.status.text()
+    panel.spell_tts.setChecked(True)
+    assert not panel.run.isEnabled()
+    panel.preview()
+    assert "Qwen Three T-T-S." in panel.parts.toPlainText()
+    assert panel.source.toPlainText() == manuscript
+    assert panel.reference_text.toPlainText() == "The corrected words."
     panel.enqueue.click()
     assert len(host.queue) > 1 and host.thread is None
     assert {j.request()["ref_text"] for j in host.queue} == {"The corrected words."}
     assert all("corrected" not in j.text and j.device == "vulkan" for j in host.queue)
     dialog.close()
     host.close()
+
+
+@pytest.mark.parametrize("enabled,language,expected", [
+    (False, "English", "Index TTS."),
+    (True, "Spanish", "Index TTS."),
+    (True, "English", "Index T-T-S."),
+])
+def test_qwen_batch_pronunciation_is_opt_in_and_never_edits_reference(
+        tmp_path, enabled, language, expected):
+    opts = settings(tmp_path, "Exact words: TTS.")
+    opts.update(spell_tts=enabled, language=language)
+    template, parts = batch.plan_qwen_batch("Index TTS.", 200, opts)
+    assert parts == (expected,)
+    request = batch.make_qwen_jobs(template, parts, tmp_path)[0].request()
+    assert request["text"] == expected and request["ref_text"] == "Exact words: TTS."
+    assert "spell_tts" not in request
+    assert opts["spell_tts"] is enabled
+
+
+def test_qwen_batch_pronunciation_expands_before_part_limit(tmp_path):
+    opts = settings(tmp_path)
+    manuscript = "We test " + "TTS " * 45 + "today."
+    _, plain = batch.plan_qwen_batch(manuscript, 200, opts)
+    opts["spell_tts"] = True
+    _, spelled = batch.plan_qwen_batch(manuscript, 200, opts)
+    assert len(plain) == 1 and len(spelled) > 1
+    assert all(len(part) <= 200 for part in spelled)
+    assert " ".join(spelled) == manuscript.replace("TTS", "T-T-S")
+
+
+def test_qwen_pronunciation_preserves_nonprose_and_other_tokens():
+    from chatterbox_studio.text_preparation import prepare_qwen_batch_pronunciation as prepare
+    untouched = "TTS.json /TTS TTS/path x-TTS TTS-XL TTS2 tts `TTS` [TTS] <TTS> https://example.com/TTS tts@TTS.dev"
+    assert prepare("Say (TTS), and TTS. " + untouched, "English", spell_tts=True) == (
+        "Say (T-T-S), and T-T-S. " + untouched)

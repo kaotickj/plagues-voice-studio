@@ -146,3 +146,13 @@ documentation checkpoint above. On that integration base, the focused
 cooldown and installer-fixture checks passed (54 tests, 17 subtests).
 The existing Bethesda operation-guard failure also reproduces independently
 on unmodified main.
+
+## Optional English Qwen batch pronunciation
+
+In Long Text Batch, **Spell out TTS as T-T-S in narration** is off by default.
+It substitutes uppercase standalone occurrences in the spoken-input preview
+before applying the export part limit. It does not edit the manuscript,
+reference transcript, other languages, or other engines. Use the preview
+before generation; the resulting delivery still depends on the model and voice.
+Software qualification covers text and UI behavior only, not synthesis quality.
+AI assistance: ChatGPT.
