@@ -172,12 +172,15 @@ def test_package_includes_supported_ui_and_keeps_portable_helpers(monkeypatch, p
         assert module not in captured['excludes']
 
 
-def test_plugin_generation_remains_available_during_bethesda_export():
-    host = SimpleNamespace(thread=None, bethesda_tab=SimpleNamespace(is_busy=True),
-                           engine_lab=SimpleNamespace(is_busy=False),
-                           model_manager=SimpleNamespace(is_busy=False))
-    manager = SimpleNamespace(host=host, is_busy=False)
-    assert plugin_manager.PluginManager.can_generate(manager) == ''
+@pytest.mark.parametrize('competing_operation', [None, 'narration', 'engine', 'model', 'plugin'])
+def test_plugin_generation_ignores_export_but_not_competing_jobs(competing_operation):
+    host = SimpleNamespace(thread=object() if competing_operation == 'narration' else None,
+                           bethesda_tab=SimpleNamespace(is_busy=True),
+                           engine_lab=SimpleNamespace(is_busy=competing_operation == 'engine'),
+                           model_manager=SimpleNamespace(is_busy=competing_operation == 'model'))
+    manager = SimpleNamespace(host=host, is_busy=competing_operation == 'plugin')
+    reason = plugin_manager.PluginManager.can_generate(manager)
+    assert bool(reason) == (competing_operation is not None)
 
 
 def test_close_is_blocked_until_bethesda_export_finishes(monkeypatch):
