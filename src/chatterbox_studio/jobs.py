@@ -72,6 +72,7 @@ class NarrationJob:
     rocm_python: str = ""
     rocm_overlay: str = ""
     rocm_gpu_lock: str = "/run/lock/gnb-ai-gpu.lock"
+    rocm_cooldown: bool = False
 
     @property
     def render_text(self) -> str:
@@ -130,6 +131,8 @@ class NarrationJob:
             raise ValueError("A selection render needs its reviewed passage")
         if self.device not in ("auto", "cpu", "cuda", "rocm"):
             raise ValueError("Unknown processing device")
+        if not isinstance(self.rocm_cooldown, bool):
+            raise ValueError("Invalid ROCm cooldown setting")
         if self.device == 'rocm':
             if len(self.render_text) > 1000:
                 raise ValueError('External ROCm supports at most 1,000 prepared characters; select a shorter passage')

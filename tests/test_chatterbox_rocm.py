@@ -173,14 +173,15 @@ def test_deadline_stops_child_without_external_gpu_lock(tmp_path, protocol, monk
     assert not (tmp_path / 'output.wav').exists()
 
 
-def test_bootstrap_disables_core_dumps_before_plain_source_child_import(tmp_path):
+@pytest.mark.parametrize('guarded', [False, True])
+def test_bootstrap_disables_core_dumps_before_plain_source_child_import(tmp_path, guarded):
     source = tmp_path / 'sources' / 'chatterbox_studio'; source.mkdir(parents=True)
     (source / '__init__.py').write_text('')
     (source / 'rocm_child.py').write_text('import resource,json,ctypes\ndef run(request,response):\n'
         ' signal=ctypes.c_int();ctypes.CDLL(None).prctl(2,ctypes.byref(signal),0,0,0)\n'
         ' response.write_text(json.dumps({"core_limit":resource.getrlimit(resource.RLIMIT_CORE),"source":__file__,"parent_death_signal":signal.value}))\n')
     request, response = tmp_path / 'request.json', tmp_path / 'response.json'
-    request.write_text(json.dumps(dict(source_root=str(source.parent), overlay=str(tmp_path / 'overlay'), parent_pid=os.getpid())))
+    request.write_text(json.dumps(dict(source_root=str(source.parent), overlay=str(tmp_path / 'overlay'), parent_pid=os.getpid(), cooldown_guard_active=guarded)))
     runner = Path(__file__).resolve().parents[1] / 'chatterbox_rocm_runner.py'
     result = subprocess.run([sys.executable, '-I', str(runner), str(request), str(response)],
                             capture_output=True, text=True, timeout=5)
@@ -188,7 +189,7 @@ def test_bootstrap_disables_core_dumps_before_plain_source_child_import(tmp_path
     saved = json.loads(response.read_text())
     assert saved['core_limit'] == [0, 0] and Path(saved['source']).parent == source
     import signal
-    assert saved['parent_death_signal'] == signal.SIGTERM
+    assert saved['parent_death_signal'] == (signal.SIGKILL if guarded else signal.SIGTERM)
 
 
 def test_postspawn_diagnostic_failure_still_stops_child_without_lock(tmp_path, protocol, monkeypatch):

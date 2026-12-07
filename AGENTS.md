@@ -41,3 +41,13 @@ The earlier Voice Studio-specific controller mandate and the overbroad stability
 
 
 Voice Engines runs Bark in an isolated interpreter. Keep tokenizer preflight in that child so it uses the tokenizer from the loaded Bark text model. Source runs use src/ and frozen builds ship the same owned modules in rocm_source/. Bark and Chatterbox share the narration planner and streaming PCM writer. Preserve the speech and pause sequence, native cues, and exclusive publication of completed Bark exports when changing either path.
+
+## Optional Voice Studio cooldown (2026-12-07)
+
+The owner approved a Voice Studio-specific cooldown option as part of the first
+rollout. This supersedes the earlier restriction against any Voice Studio
+cooldown integration, not the prohibition against forcing a shared controller
+or changing driver protections. Keep settings and runtime local to this app.
+Preserve the native protections, and qualify each engine before claiming
+coverage. The first path is isolated Linux Chatterbox ROCm, including its warm
+batch worker. Do not claim other engines or plug-ins use the option.

@@ -99,6 +99,50 @@ The initial batch dialog only accepted a typed path or file picker. Add a
 saved-voice choice backed by the existing local voice library and use the same
 population and transcript reload path for both saved voices and Browse.
 AI assistance: ChatGPT.
+
 ## User documentation checkpoint (2026-12-04)
 
 README leads with the creator’s showcase and distinguishes publicly downloadable RC1 from the RC4 development source reviewed at 907acdf. It links installation, engine setup, and release qualification. The wiki refresh is a separate Git repository and requires separate publication verification. Documentation only; no application, packaging, release, license, or research changes. AI assistance: ChatGPT.
+
+## Opt-in Chatterbox ROCm cooldown (2026-12-07, source only)
+
+In the Voice Studio RC4-9 source lineage (base 8cd727d), Narration Studio can
+save an app-local opt-in for the external Chatterbox ROCm path. The immutable
+job setting follows both single renders and the warm Chatterbox batch. Its
+controller monitors the supported Radeon junction profile and pauses/resumes
+the owned process group at 98°C / 85°C. A 30-second failed cooldown rejects an
+incomplete part; native GPU safeguards are unchanged. The active guarded
+session holds an existing coordination lease when present and can otherwise
+use an app-owned fallback; it does not take either lease twice. Do not infer
+coverage for Qwen, host PyTorch, separate Vulkan plug-ins, or other apps.
+
+Focused offscreen Qt, synthetic telemetry, and real CPU subprocess tests:
+43 passed across test_rocm_cooldown, test_chatterbox_rocm,
+test_chatterbox_rocm_ui and test_batch_narration. The tested timeout and
+warm-session checks do not qualify live GPU performance or shipping builds.
+This source checkpoint does not verify an installer, release, or deployment. AI assistance: ChatGPT.
+
+Full CPU-only regression with HIP/CUDA and Vulkan devices disabled: 988
+passed, 3 skipped, 17 subtests passed, and one existing Bethesda operation
+guard failure. The same failure was reproduced on an isolated archive of
+base 8cd727d. Static packaging review: the frozen host imports the new
+module and the spec also stages it in its source tree for the isolated
+worker; the Debian script consumes a fresh onedir. No installer was built.
+
+Live staged Chatterbox ROCm smoke, parent-coordinated after the owner made
+the GPU available: two WAVs (1.52 and 1.44 seconds), one model load in the
+same warm worker, 277 hardware telemetry samples, peak junction 64°C. The
+worker never reached the pause threshold; actual hot-card pause/resume was
+not forced. CPU fixtures cover those transitions and timeout cleanup.
+
+Device selection hardening: cooldown defers when more than one DRM GPU is
+present or any HIP, ROCr, CUDA, or GPU ordinal selection override is set.
+A second NVIDIA fixture and each selector were checked in the focused CPU
+suite (43 passed). The single-card host still passed read-only Radeon
+telemetry preflight. No second live GPU run was performed.
+
+The cooldown source was replayed on main at 7945dce, preserving the site's
+documentation checkpoint above. On that integration base, the focused
+cooldown and installer-fixture checks passed (54 tests, 17 subtests).
+The existing Bethesda operation-guard failure also reproduces independently
+on unmodified main.

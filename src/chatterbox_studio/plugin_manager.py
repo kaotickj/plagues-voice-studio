@@ -159,9 +159,11 @@ class PluginManager:
             action.triggered.connect(lambda: QMessageBox.warning(self.host, 'Plugin loading details', '\n'.join(self.errors)))
 
     def can_generate(self):
+        # Bethesda bundles existing audio via external tools, independently of
+        # narration and AI work. Only model and plugin activity compete here.
         if self.host.thread is not None or any(
                 getattr(getattr(self.host, name, None), 'is_busy', False)
-                for name in ('engine_lab', 'model_manager', 'bethesda_tab')):
+                for name in ('engine_lab', 'model_manager')):
             return 'Finish the active Voice Studio operation before starting another.'
         if self.is_busy:
             return 'Another plugin operation is still running.'

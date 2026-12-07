@@ -16,6 +16,8 @@ import time
 import wave
 from uuid import uuid4
 
+from .rocm_cooldown import Cooldown, CooldownUnavailable, cooldown_lease, junction_reader
+
 RAM_LIMIT = None  # No artificial process-group RAM quota.
 TIME_LIMIT = 300
 
@@ -137,7 +139,7 @@ def publish(audio, metadata, target):
 
 
 def session_key(job):
-    return (job.model, job.rocm_python, job.rocm_overlay, job.rocm_gpu_lock,
+    return (job.model, job.rocm_python, job.rocm_overlay, job.rocm_gpu_lock, job.rocm_cooldown,
             Path(job.output_path).expanduser().absolute().parent)
 
 
@@ -149,6 +151,8 @@ class ExternalSession:
         self.proc = None
         self.part = 0
         self.peak = self.log_offset = 0
+        self.cooldown = None
+        self.lease = None
 
     def __enter__(self):
         return self
@@ -171,6 +175,15 @@ class ExternalSession:
         self.root = work
         self.log = self.diagnostics / 'process.log'
         self.stack.enter_context(gpu_lock(job.rocm_gpu_lock, self.cancelled, self.report, deadline))
+        if job.rocm_cooldown:
+            try:
+                read = junction_reader()
+            except CooldownUnavailable as exc:
+                self.report('GPU cooldown unavailable: ' + str(exc))
+            else:
+                self.lease = self.stack.enter_context(cooldown_lease(job.rocm_gpu_lock))
+                self.cooldown = Cooldown(read, self.report)
+                self.report('GPU cooldown active: pause at 98°C junction, resume at 85°C.')
         env = os.environ.copy()
         for key in tuple(env):
             if key.startswith('_PYI_') or key in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONEXECUTABLE',
@@ -190,21 +203,36 @@ class ExternalSession:
         sink = self.stack.enter_context(self.log.open('wb'))
         self.proc = subprocess.Popen([str(self.python), '-I', '-B', '-u', '-X', 'faulthandler', str(self.runner),
             str(request), str(response)], stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
-            env=self.env, start_new_session=True)
+            env=self.env, start_new_session=True,
+            **({'pass_fds': (self.lease,)} if self.lease is not None else {}))
         self.stack.callback(stop_group, self.proc)
         (self.diagnostics / 'process.json').write_text(json.dumps(dict(pid=self.proc.pid,
             process_group=self.proc.pid, requested_backend='rocm', timeout_seconds=TIME_LIMIT,
-            ram_budget_bytes=RAM_LIMIT, model_retained_between_parts=self.keep_alive)), encoding='utf-8')
+            ram_budget_bytes=RAM_LIMIT, model_retained_between_parts=self.keep_alive,
+            gpu_cooldown_active=self.cooldown is not None)), encoding='utf-8')
 
     def _result(self, response, deadline):
         from .engine import GenerationCancelled
+        paused_at_start = self.cooldown.total_paused if self.cooldown else 0
         while True:
             if self.cancelled():
                 raise GenerationCancelled()
-            if time.monotonic() >= deadline - 5:
+            now = time.monotonic()
+            paused = self.cooldown and self.cooldown.elapsed_paused(now) - paused_at_start
+            if now - (paused or 0) >= deadline - 5:
                 raise RuntimeError('External ROCm reached its per-part time bound; no output was accepted')
             status = self.proc.poll()
-            if (self.keep_alive and response.is_file()) or status is not None:
+            if status is not None:
+                break
+            if self.cooldown:
+                try:
+                    self.cooldown.step(now, lambda sig: os.killpg(self.proc.pid, sig))
+                except ProcessLookupError:
+                    status = self.proc.poll()
+                    if status is None:
+                        raise
+                    break
+            if self.keep_alive and response.is_file() and not (self.cooldown and self.cooldown.paused):
                 break
             self.peak = max(self.peak, group_rss(self.proc.pid))
             if self.log.stat().st_size > 8 * 1024**2:
@@ -215,7 +243,7 @@ class ExternalSession:
                     if line.strip():
                         self.report(line[-500:])
                 self.log_offset = stream.tell()
-            time.sleep(.1)
+            time.sleep(.05 if self.cooldown else .1)
         if status or not response.is_file():
             detail = self.log.read_text(encoding='utf-8', errors='replace')[-3000:]
             (self.diagnostics / 'failure.json').write_text(json.dumps(dict(returncode=status,
@@ -266,7 +294,8 @@ class ExternalSession:
             model_dir=str(self.model), work=str(work), parent_pid=os.getpid(),
             child_voice_path=child_job['voice_path'], ffmpeg='/usr/bin/ffmpeg',
             proof_path=str(self.diagnostics / 'gpu-evidence.json'),
-            session_root=str(self.root) if self.keep_alive else '')
+            session_root=str(self.root) if self.keep_alive else '',
+            cooldown_guard_active=self.cooldown is not None)
         response = work / 'response.json'
         request_file = work / 'request.json'
         request_file.write_text(json.dumps(request, ensure_ascii=False), encoding='utf-8')
@@ -305,6 +334,9 @@ class ExternalSession:
             output_path=str(target), device_used='rocm', runtime={**runtime,
                 'sampled_group_peak_rss_bytes': self.peak, 'ram_budget_bytes': RAM_LIMIT,
                 'timeout_seconds': TIME_LIMIT, 'cpu_fallback': False, 'diagnostics': str(self.diagnostics),
+                'gpu_cooldown': {'requested': job.rocm_cooldown, 'active': self.cooldown is not None,
+                    'session_pauses': self.cooldown.pause_count if self.cooldown else 0,
+                    'session_paused_seconds': self.cooldown.total_paused if self.cooldown else 0.0},
                 'reference_sha256': reference_sha})
         metadata.write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding='utf-8')
         if cancelled():
